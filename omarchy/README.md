@@ -61,11 +61,11 @@ Omarchy manifest update. Unrelated local skills, logs, session databases, and
 other runtime state are left alone. Tracked settings files are backed up and
 replaced, not JSON-merged.
 
-Pi settings are Omarchy-specific: `omarchy/pi/.pi/agent/settings.json` is linked
-at `~/.pi/agent/settings.json`, instead of the shared settings in `common/pi/`.
-Shared Pi prompts, extensions, and discovered skills are still installed by
-`--only pi`; credentials, sessions, and other runtime state stay local. Existing
-links to the former shared settings file are backed up and migrated.
+Pi settings are shared through `common/pi/.pi/agent/settings.json` and linked at
+`~/.pi/agent/settings.json`. Shared Pi prompts, extensions, and discovered skills
+are installed by `--only pi`; credentials, sessions, and other runtime state stay
+local. Existing links to the former Omarchy settings override are backed up and
+migrated.
 
 ## Herdr desktop app
 

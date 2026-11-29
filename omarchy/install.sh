@@ -412,11 +412,7 @@ build_plan() {
         ;;
       copilot) add_agent copilot "$HOME/.copilot" "$COMMON_DIR/copilot" .copilot ;;
       claude) add_agent claude "$HOME/.claude" "$COMMON_DIR/claude" .claude ;;
-      pi)
-        # Keep shared prompts/extensions, but use Omarchy-specific settings.
-        add_agent pi "$HOME/.pi/agent" "$COMMON_DIR/pi/.pi" agent '^settings\.json$'
-        add_package pi "$SCRIPT_DIR/pi/.pi" agent "$HOME/.pi/agent"
-        ;;
+      pi) add_agent pi "$HOME/.pi/agent" "$COMMON_DIR/pi/.pi" agent ;;
       grasp)
         add_package grasp "$SCRIPT_DIR/systemd/.config/systemd" user "$config_home/systemd/user" \
           '^downloads-clean-at-login\.service$'
@@ -498,8 +494,8 @@ preflight() {
         "$resolved" == "$SCRIPT_DIR/nvim/.config/nvim/${plan_relatives[$i]}" ]]; then
         plan_states[$i]=replace
       elif [[ "$component" == pi && "${plan_relatives[$i]}" == settings.json &&
-        "$resolved" == "$COMMON_DIR/pi/.pi/agent/settings.json" ]]; then
-        # Migrate the former shared settings link to the Omarchy override.
+        "$resolved" == "$SCRIPT_DIR/pi/.pi/agent/settings.json" ]]; then
+        # Migrate the former Omarchy settings override to the shared config.
         plan_states[$i]=replace
       elif [[ "${plan_kinds[$i]}" == skill &&
         -d "$resolved" && -f "$resolved/SKILL.md" &&

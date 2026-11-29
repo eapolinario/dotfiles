@@ -53,7 +53,7 @@ fixture="$TEST_DIR/repo"
 mkdir -p "$fixture/omarchy" "$fixture/common/authinfo" "$TEST_DIR/bin"
 cp "$REPO_DIR/omarchy/install.sh" "$fixture/omarchy/"
 cp -R "$REPO_DIR/omarchy/hypr" "$REPO_DIR/omarchy/ghostty" "$REPO_DIR/omarchy/herdr-app" \
-  "$REPO_DIR/omarchy/systemd" "$REPO_DIR/omarchy/pi" "$fixture/omarchy/"
+  "$REPO_DIR/omarchy/systemd" "$fixture/omarchy/"
 for component in doom nvim copilot claude pi skills; do
   cp -R "$REPO_DIR/common/$component" "$fixture/common/"
 done
@@ -167,8 +167,8 @@ done
 [[ ! -e "$XDG_CONFIG_HOME/user-tmpfiles.d/empty-downloads.conf" ]] || fail 'installed a global cleanup rule'
 [[ ! -e "$XDG_CONFIG_HOME/dotfiles/downloads-cleanup.conf" ]] || fail 'default install enabled cleanup'
 [[ ! -e "$XDG_CONFIG_HOME/doom/tests" ]] || fail 'installed Doom tests'
-[[ "$(realpath "$HOME/.pi/agent/settings.json")" == "$fixture/omarchy/pi/.pi/agent/settings.json" ]] ||
-  fail 'Pi settings did not use the Omarchy configuration'
+[[ "$(realpath "$HOME/.pi/agent/settings.json")" == "$fixture/common/pi/.pi/agent/settings.json" ]] ||
+  fail 'Pi settings did not use the shared configuration'
 grep -q 'original Doom config' "$XDG_CONFIG_HOME"/doom.backup.*/config.el
 grep -q 'local Copilot state' "$HOME/.copilot/session-store.db"
 grep -q 'existing credentials fixture' "$HOME/.authinfo"
@@ -339,19 +339,21 @@ for agent_dir in "$HOME/.copilot" "$HOME/.claude" "$HOME/.pi/agent"; do
   [[ -L "$agent_dir/skills/later-skill" ]] || fail 'new shared skill was not discovered'
 done
 
-# Pi settings use the platform override without changing local state or shared sources.
+# Pi settings use the shared config without changing local state or shared sources.
 new_home pi-settings
 mkdir -p "$HOME/.pi/agent/sessions"
 printf '{"theme":"local-fixture"}\n' >"$HOME/.pi/agent/settings.json"
 printf '{"fixture":true}\n' >"$HOME/.pi/agent/auth.json"
 printf 'local session fixture\n' >"$HOME/.pi/agent/sessions/local"
+mkdir -p "$fixture/omarchy/pi/.pi/agent"
+cp "$fixture/common/pi/.pi/agent/settings.json" "$fixture/omarchy/pi/.pi/agent/settings.json"
 source_before="$(snapshot "$fixture")"
 before="$(snapshot "$HOME")"
 succeeds --only pi --dry-run
 [[ "$(snapshot "$HOME")" == "$before" ]] || fail 'Pi settings dry-run changed HOME'
 succeeds --only pi
-[[ "$(realpath "$HOME/.pi/agent/settings.json")" == "$fixture/omarchy/pi/.pi/agent/settings.json" ]] ||
-  fail 'Pi-only install did not use the Omarchy settings'
+[[ "$(realpath "$HOME/.pi/agent/settings.json")" == "$fixture/common/pi/.pi/agent/settings.json" ]] ||
+  fail 'Pi-only install did not use the shared settings'
 grep -q 'local-fixture' "$HOME"/.pi/agent.backup.*/settings.json
 grep -q '"fixture":true' "$HOME/.pi/agent/auth.json"
 grep -q 'local session fixture' "$HOME/.pi/agent/sessions/local"
@@ -360,10 +362,10 @@ succeeds --only pi
 [[ "$(snapshot "$HOME")" == "$before" ]] || fail 'Pi-only install was not idempotent'
 [[ "$(snapshot "$fixture")" == "$source_before" ]] || fail 'Pi install changed source'
 
-# Migrate only the known legacy settings link; preserve it if Stow fails.
+# Migrate only the known former Omarchy settings link; preserve it if Stow fails.
 new_home pi-legacy
 mkdir -p "$HOME/.pi/agent"
-ln -s "$fixture/common/pi/.pi/agent/settings.json" "$HOME/.pi/agent/settings.json"
+ln -s "$fixture/omarchy/pi/.pi/agent/settings.json" "$HOME/.pi/agent/settings.json"
 before="$(snapshot "$HOME")"
 succeeds --only pi --dry-run
 [[ "$(snapshot "$HOME")" == "$before" ]] || fail 'legacy Pi settings preview changed HOME'
@@ -373,8 +375,8 @@ fails 'Installation failed; restoring' --only pi
 unset MOCK_FAIL_PACKAGE
 [[ "$(snapshot "$HOME/.pi/agent")" == "$before" ]] || fail 'rollback did not restore legacy Pi settings'
 succeeds --only pi
-[[ "$(realpath "$HOME/.pi/agent/settings.json")" == "$fixture/omarchy/pi/.pi/agent/settings.json" ]] ||
-  fail 'legacy Pi settings link was not migrated'
+[[ "$(realpath "$HOME/.pi/agent/settings.json")" == "$fixture/common/pi/.pi/agent/settings.json" ]] ||
+  fail 'former Omarchy Pi settings link was not migrated'
 [[ "$(snapshot "$fixture")" == "$source_before" ]] || fail 'Pi migration changed source'
 
 # Migrate same-content skills installed through Skillshare wrappers.

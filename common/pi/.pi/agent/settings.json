@@ -1,19 +1,14 @@
 {
-  "lastChangelogVersion": "0.77.0",
+  "lastChangelogVersion": "1.7.0",
   "defaultProvider": "github-copilot",
-  "defaultModel": "gpt-5.5",
-  "defaultThinkingLevel": "xhigh",
-  "terminal": {
-    "showTerminalProgress": true
-  },
-  "transport": "auto",
-  "enableInstallTelemetry": false,
+  "defaultModel": "mai-code-2-flash",
   "theme": "dark",
-  "hideThinkingBlock": false,
-  "skills": [
-    "~/.claude/skills"
-  ],
+  "defaultThinkingLevel": "max",
+  "tuiMode": "regular",
   "packages": [
-    "git:github.com/dbachelder/pi-btw"
-  ]
+    "npm:pi-subagents"
+  ],
+  "extensionChangelogVersions": {
+    "{\"source\":\"npm:pi-subagents\",\"scope\":\"user\"}": "0.89.0"
+  }
 }
