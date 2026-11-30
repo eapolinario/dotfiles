@@ -335,7 +335,7 @@ wait_for_download_worker() {
 
   while ((SECONDS <= deadline)); do
     read -r transfer_count transfer_bytes < <(download_worker_summary "$output_file")
-    if download_worker_active "$active_marker" && [[ "$transfer_count" =~ ^[1-9][0-9]*$ ]] && ((transfer_bytes > 0)); then
+    if [[ -n "$active_marker" && -e "$active_marker" ]] && [[ "$transfer_count" =~ ^[1-9][0-9]*$ ]] && ((transfer_bytes > 0)); then
       return 0
     fi
     sleep 0.1
