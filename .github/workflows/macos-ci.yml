@@ -57,8 +57,9 @@ jobs:
           set -euo pipefail
           missing=0
           while read -r f; do
-            if ! brew info --quiet "$f" > /dev/null 2>&1; then
-              echo "::error::missing formula: $f"
+            short_name="${f##*/}"
+            if ! brew info --quiet --formula "$short_name" > /dev/null 2>&1; then
+              echo "::error::missing formula: $f (resolved as $short_name)"
               missing=$((missing + 1))
             fi
           done < <(brew bundle list --file=Brewfile --formula)
