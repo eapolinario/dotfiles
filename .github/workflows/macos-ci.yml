@@ -58,7 +58,8 @@ jobs:
           missing=0
           while read -r f; do
             short_name="${f##*/}"
-            if ! brew info --quiet --formula "$short_name" > /dev/null 2>&1; then
+            if ! brew cat "$short_name" > /dev/null 2>&1 && \
+              ! brew info --quiet --formula "$short_name" > /dev/null 2>&1; then
               echo "::error::missing formula: $f (resolved as $short_name)"
               missing=$((missing + 1))
             fi

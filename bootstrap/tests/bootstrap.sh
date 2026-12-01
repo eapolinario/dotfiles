@@ -199,6 +199,13 @@ exit 0
 SH
 chmod 755 "$TEST_DIR/bin/stow"
 
+cat >"$TEST_DIR/bin/nix" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+exit 0
+SH
+chmod 755 "$TEST_DIR/bin/nix"
+
 cat >"$TEST_DIR/bin/ssh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
