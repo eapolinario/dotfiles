@@ -1,0 +1,334 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+TEST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-bootstrap-test.XXXXXXXX")"
+REAL_GPG="$(command -v gpg)"
+REAL_SSH_KEYGEN="$(command -v ssh-keygen)"
+readonly REPO_DIR TEST_DIR REAL_GPG REAL_SSH_KEYGEN
+trap 'rm -rf -- "$TEST_DIR"' EXIT
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  exit 1
+}
+
+snapshot() {
+  if [[ ! -e "$1" ]]; then
+    printf 'missing\n'
+    return
+  fi
+  find "$1" -printf '%y %m %P %l\n' 2>/dev/null | LC_ALL=C sort
+  find "$1" -type f -exec sha256sum {} + 2>/dev/null | LC_ALL=C sort
+}
+
+succeeds() {
+  if ! env "$@" >"$TEST_DIR/run.log" 2>&1; then
+    sed -n '1,180p' "$TEST_DIR/run.log" >&2
+    fail "command unexpectedly failed: $*"
+  fi
+}
+
+fails() {
+  local expected="$1"
+  shift
+  if env "$@" >"$TEST_DIR/run.log" 2>&1; then
+    sed -n '1,180p' "$TEST_DIR/run.log" >&2
+    fail "command unexpectedly succeeded: $*"
+  fi
+  if ! grep -Fq -- "$expected" "$TEST_DIR/run.log"; then
+    sed -n '1,180p' "$TEST_DIR/run.log" >&2
+    fail "missing expected error '$expected': $*"
+  fi
+}
+
+fixture="$TEST_DIR/repo"
+mkdir -p "$fixture/bootstrap" "$fixture/common/authinfo" "$fixture/omarchy" "$fixture/macos" "$fixture/nixos" "$fixture/.git-crypt/keys/default/0"
+cp "$REPO_DIR/bootstrap.sh" "$fixture/bootstrap.sh"
+cp "$REPO_DIR/bootstrap/profile.json" "$fixture/bootstrap/profile.json"
+cp "$REPO_DIR/macos/install.sh" "$fixture/macos/install.sh"
+# Copy only public git-crypt recipient metadata; key files are encrypted to GPG public recipients.
+cp "$REPO_DIR"/.git-crypt/keys/default/0/*.gpg "$fixture/.git-crypt/keys/default/0/"
+cat >"$fixture/common/authinfo/.authinfo" <<'EOF'
+GITCRYPTfixture ciphertext
+EOF
+
+mkdir -p "$TEST_DIR/bin" "$TEST_DIR/home"
+export HOME="$TEST_DIR/home"
+export XDG_CONFIG_HOME="$HOME/.config"
+export DOTFILES_SSH_DIR="$HOME/.ssh-fixture"
+export GNUPGHOME="$HOME/.gnupg-fixture"
+export PATH="$TEST_DIR/bin:$PATH"
+export MOCK_REPO="$fixture"
+export MOCK_BW_LOG="$TEST_DIR/bw.log"
+export MOCK_GITCRYPT_LOG="$TEST_DIR/gitcrypt.log"
+export MOCK_UNLOCK_AUTHINFO=1
+export MOCK_BW_STATUS=unlocked
+export MOCK_OMARCHY_LOG="$TEST_DIR/omarchy.log"
+
+# Synthetic GPG key, never the real keyring or a real identity.
+mkdir -p "$GNUPGHOME"
+chmod 700 "$GNUPGHOME"
+export GPGPASS='fixture-gpg-passphrase'
+"${REAL_GPG}" --batch --homedir "$GNUPGHOME" --pinentry-mode loopback --passphrase "$GPGPASS" \
+  --quick-generate-key 'Dotfiles Fixture <fixture@example.invalid>' rsa2048 sign 0 >/dev/null 2>&1
+GPG_FINGERPRINT="$("${REAL_GPG}" --batch --homedir "$GNUPGHOME" --with-colons --list-secret-keys |
+  awk -F: '/^sec:/ {want=1; next} want && /^fpr:/ {print $10; exit}')"
+[[ -n "$GPG_FINGERPRINT" ]] || fail 'could not generate fixture GPG key'
+# Add a synthetic public-recipient-name entry only; no private key material is added.
+touch "$fixture/.git-crypt/keys/default/0/$GPG_FINGERPRINT.gpg"
+"${REAL_GPG}" --batch --homedir "$GNUPGHOME" --passphrase "$GPGPASS" --pinentry-mode loopback \
+  --quick-add-key "$GPG_FINGERPRINT" rsa2048 encr 0 >/dev/null 2>&1
+"${REAL_GPG}" --batch --homedir "$GNUPGHOME" --armor --output "$TEST_DIR/gpg-public.asc" --export "$GPG_FINGERPRINT" >/dev/null 2>&1
+"${REAL_GPG}" --batch --homedir "$GNUPGHOME" --armor --output "$TEST_DIR/gpg-private.asc" --passphrase "$GPGPASS" --pinentry-mode loopback --export-secret-keys "$GPG_FINGERPRINT" >/dev/null 2>&1
+
+# Synthetic SSH key, also disposable.
+sshkeyfile="$TEST_DIR/id_ed25519_fixture"
+"${REAL_SSH_KEYGEN}" -q -t ed25519 -N 'fixture-ssh-passphrase' -C fixture -f "$sshkeyfile"
+SSH_FINGERPRINT="$("${REAL_SSH_KEYGEN}" -E sha256 -lf "$sshkeyfile.pub" | awk 'NF >= 2 {print $2; exit}')"
+[[ -n "$SSH_FINGERPRINT" ]] || fail 'could not generate fixture SSH key'
+
+export MOCK_GPG_ITEM="$TEST_DIR/gpg-item.json"
+export MOCK_SSH_ITEM="$TEST_DIR/ssh-item.json"
+jq -n \
+  --arg fp "$GPG_FINGERPRINT" \
+  --rawfile private "$TEST_DIR/gpg-private.asc" \
+  --rawfile public "$TEST_DIR/gpg-public.asc" \
+  --arg pass "$GPGPASS" \
+  '{id:"gpg-fixture",type:2,name:"Fixture GPG",fields:[
+    {name:"Private key",value:$private},
+    {name:"Public key",value:$public},
+    {name:"Passphrase",value:$pass}
+  ], fixture_fingerprint:$fp}' >"$MOCK_GPG_ITEM"
+
+jq -n \
+  --rawfile private "$sshkeyfile" \
+  --rawfile public "$sshkeyfile.pub" \
+  '{id:"ssh-fixture",type:2,name:"Fixture SSH",fields:[
+    {name:"Private key",value:$private},
+    {name:"Public key",value:$public},
+    {name:"Passphrase",value:"fixture-ssh-passphrase"}
+  ]}' >"$MOCK_SSH_ITEM"
+
+jq --arg gpg "$GPG_FINGERPRINT" --arg ssh "$SSH_FINGERPRINT" --arg socket "$TEST_DIR/agent.sock" '
+  .gpg.item_id="gpg-fixture" |
+  .gpg.item_ref="" |
+  .gpg.fingerprint=$gpg |
+  .gpg.authorized_fingerprints=[$gpg] |
+  .ssh.mode="local" |
+  .ssh.socket=$socket |
+  .ssh.items[0].item_id="ssh-fixture" |
+  .ssh.items[0].item_ref="" |
+  .ssh.items[0].type="secure-note" |
+  .ssh.items[0].expected_fingerprint=$ssh
+' "$REPO_DIR/bootstrap/profile.json" >"$fixture/bootstrap/profile.json"
+
+cat >"$TEST_DIR/bin/bw" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"$MOCK_BW_LOG"
+case "${1:-}" in
+  status)
+    if [[ "${BW_SESSION:-}" == "fixture-session" ]]; then
+      printf '{"status":"unlocked"}\n'
+      exit 0
+    fi
+    case "${MOCK_BW_STATUS:-unlocked}" in
+      locked) printf '{"status":"locked"}\n' ;;
+      unauthenticated) printf '{"status":"unauthenticated"}\n' ;;
+      unlocked)
+        if [[ "${BW_SESSION:-}" == "fixture-session" || "${MOCK_UNLOCK_RAW_OUTPUT:-0}" == 1 ]]; then
+          printf '{"status":"unlocked"}\n'
+        else
+          printf '{"status":"locked"}\n'
+        fi
+        ;;
+      *) exit 40 ;;
+    esac
+    ;;
+  unlock)
+    [[ "${MOCK_BW_UNLOCK_FAIL:-0}" != 1 ]] || exit 41
+    printf 'fixture-session\n'
+    ;;
+  login)
+    [[ "${MOCK_BW_LOGIN_FAIL:-0}" != 1 ]] || exit 42
+    printf 'fixture-session\n'
+    ;;
+  lock)
+    exit 0
+    ;;
+  get)
+    item_id="${3:-${2:-}}"
+    case "$item_id" in
+      gpg-fixture) cat "$MOCK_GPG_ITEM"; exit 0 ;;
+      ssh-fixture) cat "$MOCK_SSH_ITEM"; exit 0 ;;
+      *) exit 43 ;;
+    esac
+    ;;
+  list)
+    if [[ "${MOCK_BW_LIST_AMBIGUOUS:-0}" == 1 ]]; then
+      printf '[{"id":"one","name":"Fixture GPG"},{"id":"two","name":"Fixture GPG"}]\n'
+    else
+      printf '[]\n'
+    fi
+    ;;
+  *) exit 44 ;;
+esac
+SH
+chmod 755 "$TEST_DIR/bin/bw"
+
+cat >"$TEST_DIR/bin/git-crypt" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"$MOCK_GITCRYPT_LOG"
+if [[ "${1:-}" == unlock ]]; then
+  [[ "${MOCK_GITCRYPT_FAIL:-0}" != 1 ]] || exit 45
+  if [[ "${MOCK_UNLOCK_AUTHINFO:-0}" == 1 ]]; then
+    printf 'machine fixture.example.invalid login fixture password fixture-only\n' >"$MOCK_REPO/common/authinfo/.authinfo"
+  fi
+fi
+exit 0
+SH
+chmod 755 "$TEST_DIR/bin/git-crypt"
+
+cat >"$TEST_DIR/bin/stow" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+exit 0
+SH
+chmod 755 "$TEST_DIR/bin/stow"
+
+cat >"$TEST_DIR/bin/ssh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'args:%s\n' "$*" >>"${MOCK_SSH_LOG:-/tmp/dotfiles-fixture-ssh.log}"
+if [[ "${MOCK_SSH_FAIL:-0}" == 1 ]]; then
+  printf 'Permission denied (publickey)\n' >&2
+  exit 255
+fi
+if [[ "$*" == *github.com* ]]; then
+  printf "Hi fixture! You've successfully authenticated to GitHub, but GitHub does not provide shell access.\n" >&2
+  exit 1
+fi
+exit 0
+SH
+chmod 755 "$TEST_DIR/bin/ssh"
+
+cat >"$fixture/omarchy/install.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"$MOCK_OMARCHY_LOG"
+if [[ " $* " == *" --dry-run "* ]]; then exit 0; fi
+exit 0
+SH
+chmod 755 "$fixture/omarchy/install.sh"
+
+export BW_SESSION=
+unset BW_SESSION
+rm -f "$MOCK_BW_LOG" "$MOCK_GITCRYPT_LOG" "$MOCK_OMARCHY_LOG"
+
+# Read-only and argument behavior.
+succeeds bash "$fixture/bootstrap.sh" --help
+
+before="$(snapshot "$HOME")"
+succeeds bash "$fixture/bootstrap.sh" --dry-run --platform nixos
+[[ "$(snapshot "$HOME")" == "$before" ]] || fail 'dry-run changed the fixture home'
+[[ ! -e "$MOCK_BW_LOG" ]] || fail 'dry-run queried Bitwarden'
+
+before="$(snapshot "$HOME")"
+succeeds bash "$fixture/bootstrap.sh" --doctor --platform nixos
+[[ "$(snapshot "$HOME")" == "$before" ]] || fail 'doctor changed the fixture home'
+[[ ! -e "$MOCK_BW_LOG" ]] || fail 'doctor queried Bitwarden'
+
+fails 'Credential profile is missing or unreadable' bash "$fixture/bootstrap.sh" --dry-run --platform nixos --profile "$TEST_DIR/no-profile.json"
+fails 'Unknown option' bash "$fixture/bootstrap.sh" --no-such-option
+fails '--apply-nixos requires --nixos-host' bash "$fixture/bootstrap.sh" --platform nixos --apply-nixos
+fails 'requires --confirm-nixos' bash "$fixture/bootstrap.sh" --platform nixos --nixos-host fixture-host --apply-nixos
+
+# Valid locked-session flow with synthetic GPG/SSH and unlocked authinfo.
+export BW_SESSION=
+unset BW_SESSION
+export MOCK_BW_STATUS=locked
+export MOCK_UNLOCK_AUTHINFO=1
+succeeds bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$fixture/bootstrap/profile.json"
+[[ -x "$DOTFILES_SSH_DIR/id_ed25519_github" ]] && fail 'private key must not be executable'
+[[ "$(stat -c '%a' "$DOTFILES_SSH_DIR")" == 700 ]] || fail 'fixture SSH dir mode is not 700'
+[[ "$(stat -c '%a' "$DOTFILES_SSH_DIR/id_ed25519_github.pub")" == 644 ]] || fail 'SSH public key mode is wrong'
+[[ "$(stat -c '%a' "$DOTFILES_SSH_DIR/id_ed25519_github")" == 600 ]] || fail 'SSH private key mode is wrong'
+[[ ! -L "$DOTFILES_SSH_DIR/id_ed25519_github" ]] || fail 'restored private key is a symlink'
+grep -Fq '# dotfiles-bootstrap:github:start' "$DOTFILES_SSH_DIR/config"
+[[ "$(grep -Fc '# dotfiles-bootstrap:github:start' "$DOTFILES_SSH_DIR/config")" == 1 ]] || fail 'SSH config block duplicated'
+
+# A rerun preserves the key and idempotently replaces only its marked block.
+succeeds bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$fixture/bootstrap/profile.json"
+[[ "$(grep -Fc '# dotfiles-bootstrap:github:start' "$DOTFILES_SSH_DIR/config")" == 1 ]] || fail 'rerun duplicated SSH config block'
+
+# Existing conflicting private key fails without overwriting it.
+printf 'foreign private key\n' >"$DOTFILES_SSH_DIR/conflict-key"
+chmod 600 "$DOTFILES_SSH_DIR/conflict-key"
+jq '.ssh.items[0].filename="conflict-key"' "$fixture/bootstrap/profile.json" >"$TEST_DIR/conflict-profile.json"
+fails 'Existing SSH key conflicts' bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$TEST_DIR/conflict-profile.json"
+grep -Fxq 'foreign private key' "$DOTFILES_SSH_DIR/conflict-key" || fail 'conflicting key was overwritten'
+
+# Fingerprint mismatch is rejected before import.
+jq '.ssh.items[0].expected_fingerprint="SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"' "$fixture/bootstrap/profile.json" >"$TEST_DIR/mismatch-profile.json"
+fails 'SSH public key fingerprint mismatch' bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$TEST_DIR/mismatch-profile.json"
+
+# Bad GPG passphrase and mismatched GPG profile fail through synthetic items.
+jq --arg pass 'wrong-passphrase' '.fields[] |= (if .name=="Passphrase" then .value=$pass else . end)' "$MOCK_GPG_ITEM" >"$TEST_DIR/bad-gpg-item.json"
+export MOCK_GPG_ITEM="$TEST_DIR/bad-gpg-item.json"
+fails 'GPG passphrase verification failed' bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$fixture/bootstrap/profile.json"
+export MOCK_GPG_ITEM="$TEST_DIR/gpg-item.json"
+GPG_WRONG_PROFILE="$TEST_DIR/wrong-gpg-profile.json"
+jq '.gpg.fingerprint="0000000000000000000000000000000000000000" | .gpg.authorized_fingerprints=["0000000000000000000000000000000000000000"]' "$fixture/bootstrap/profile.json" >"$GPG_WRONG_PROFILE"
+fails 'GPG primary fingerprint mismatch' bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$GPG_WRONG_PROFILE"
+
+# Unsupported item types and ambiguous item references are rejected.
+jq '.gpg.item_id="gpg-fixture" | .gpg.item_ref=""' "$fixture/bootstrap/profile.json" >"$TEST_DIR/unsupported-gpg-profile.json"
+jq '.type=1' "$MOCK_GPG_ITEM" >"$TEST_DIR/gpg-item-type1.json"
+export MOCK_GPG_ITEM="$TEST_DIR/gpg-item-type1.json"
+fails 'GPG credential item must be a Bitwarden Secure Note' bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$TEST_DIR/unsupported-gpg-profile.json"
+export MOCK_GPG_ITEM="$TEST_DIR/gpg-item.json"
+
+jq '.ssh.items[0].type="unsupported"' "$fixture/bootstrap/profile.json" >"$TEST_DIR/unsupported-ssh-profile.json"
+fails 'Unsupported SSH profile type' bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$TEST_DIR/unsupported-ssh-profile.json"
+
+jq '.gpg.item_id="" | .gpg.item_ref="Missing Fixture GPG"' "$fixture/bootstrap/profile.json" >"$TEST_DIR/ambiguous-profile.json"
+export MOCK_BW_LIST_AMBIGUOUS=1
+fails 'Vault item reference is ambiguous or missing' bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$TEST_DIR/ambiguous-profile.json"
+export MOCK_BW_LIST_AMBIGUOUS=0
+
+# Dotfiles-only does not touch the vault or keyring and logs only installer args.
+export BW_SESSION=
+unset BW_SESSION
+export MOCK_BW_STATUS=unlocked
+rm -f "$MOCK_BW_LOG" "$MOCK_GITCRYPT_LOG" "$MOCK_OMARCHY_LOG"
+succeeds bash "$fixture/bootstrap.sh" --dotfiles-only --platform omarchy --profile "$fixture/bootstrap/profile.json" --components nvim
+[[ ! -e "$MOCK_BW_LOG" ]] || fail 'dotfiles-only queried Bitwarden'
+[[ ! -e "$MOCK_GITCRYPT_LOG" ]] || fail 'dotfiles-only unlocked git-crypt'
+grep -Fq -- '--only nvim' "$MOCK_OMARCHY_LOG" || fail 'dotfiles-only omitted component selection'
+
+# Desktop agent mode writes a marked env/config block and public-only SSH key.
+export BW_SESSION=
+export BW_SESSION=fixture-session
+export MOCK_BW_STATUS=unlocked
+touch "$TEST_DIR/agent.sock"
+jq '.ssh.mode="desktop"' "$fixture/bootstrap/profile.json" >"$TEST_DIR/desktop-profile.json"
+succeeds bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --ssh-mode desktop --profile "$TEST_DIR/desktop-profile.json"
+[[ -f "${XDG_CONFIG_HOME}/dotfiles/ssh-agent.env" ]] || fail 'desktop SSH env file missing'
+grep -Fq 'IdentityAgent' "$DOTFILES_SSH_DIR/config" || fail 'desktop SSH config lacks IdentityAgent'
+
+# Local network smoke uses IdentityFile, strict host checking, no password fallback.
+export BW_SESSION=fixture-session
+export MOCK_SSH_LOG="$TEST_DIR/ssh.log"
+export MOCK_SSH_FAIL=0
+export MOCK_SSH_FAIL=0
+succeeds bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --ssh-check --profile "$fixture/bootstrap/profile.json" --ssh-host github.com
+
+# A second strict check is rejected without dotfile/key setup only when setup files are removed.
+rm -rf -- "$DOTFILES_SSH_DIR"
+export MOCK_SSH_FAIL=0
+fails 'SSH public key is missing' bash "$fixture/bootstrap.sh" --dotfiles-only --platform nixos --ssh-check --profile "$fixture/bootstrap/profile.json" --ssh-host github.com
+
+printf 'bootstrap fixtures: PASS\n'

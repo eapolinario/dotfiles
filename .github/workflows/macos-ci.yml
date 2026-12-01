@@ -94,9 +94,8 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4
 
       - name: Install stow
-        # macos-latest doesn't ship GNU stow; the dry-run path invokes
-        # `stow --simulate`, so the binary must be present even though
-        # we make no filesystem changes.
+        # macos-latest doesn't ship GNU stow. The apply path needs it; the
+        # dry-run path prints its exact Stow plan and makes no directories.
         run: brew install stow
 
       - name: Run install.sh --dry-run

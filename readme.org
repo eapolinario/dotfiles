@@ -111,6 +111,24 @@ Shared configs used on both omarchy and macOS (and referenced from NixOS).
 
 * Installation
 
+** Clone-and-run bootstrap
+
+For a fresh already-provisioned machine, use the credential-aware single entrypoint:
+
+#+begin_src sh
+git clone https://github.com/eapolinario/dotfiles.git
+cd dotfiles
+./bootstrap.sh --dry-run
+./bootstrap.sh --doctor --platform auto
+./bootstrap.sh --platform auto
+#+end_src
+
+The runbook at [[file:docs/bootstrap.md][docs/bootstrap.md]] confirms the target, lists every
+platform/component prerequisite, uses a non-secret credential profile, and gives
+manual Bitwarden/MFA/desktop-agent authorization steps. =--dry-run= and
+=--doctor= are read-only. NixOS apply requires an explicit host and confirmation;
+first-install disk deployment is never part of bootstrap.
+
 ** Arch Linux / omarchy
 
 #+begin_src sh
@@ -150,6 +168,9 @@ changes, rather than assuming package updates merge those changes automatically.
 
 ** macOS
 
+The root bootstrap runbook applies the macOS adapter after credential preflight:
+[[file:docs/bootstrap.md][credential and platform runbook]]. Direct config installation remains:
+
 #+begin_src sh
 make install-macos
 # or directly:
@@ -160,9 +181,20 @@ Requires =gpg= with the signing key imported and =brew= available.
 
 ** NixOS
 
+NixOS preparation and host checks do not run first-install/deploy workflows:
+
 #+begin_src sh
-cd nixos && make switch
+cd nixos && make check
+./bootstrap.sh --platform nixos --nixos-host <host>
 #+end_src
+
+A switch is opt-in and explicit:
+
+#+begin_src sh
+./bootstrap.sh --platform nixos --nixos-host <host> --apply-nixos --confirm-nixos
+#+end_src
+
+See [[file:docs/bootstrap.md][the bootstrap runbook]] for host, credential, and recovery behavior.
 
 * Secrets
 
@@ -174,6 +206,7 @@ On Omarchy, the installer detects a locked authinfo file, warns, and leaves
 existing credentials untouched. It never decrypts the repository or prints
 credential contents.
 
+For a fresh-machine credential and dotfiles run, see [[file:docs/bootstrap.md][the bootstrap runbook]].
 For detailed instructions on decrypting the =.authinfo= file, including
 installation steps, GPG key requirements, and security considerations for
 forking, see [[file:common/authinfo/README.md][common/authinfo/README.md]].
