@@ -159,11 +159,38 @@ parse_args() {
   fi
 }
 
+portable_normalize_path() {
+  local path="$1" component i normalized='/' last
+  local -a raw_parts=() parts=()
+  if [[ "$path" != /* ]]; then
+    path="$PWD/$path"
+  fi
+  IFS='/' read -r -a raw_parts <<<"$path"
+  for component in "${raw_parts[@]}"; do
+    case "$component" in
+      '' | '.') continue ;;
+      '..')
+        if [[ "${#parts[@]}" -gt 0 ]]; then
+          last=$((${#parts[@]} - 1))
+          unset "parts[$last]"
+        fi
+        ;;
+      *) parts+=("$component") ;;
+    esac
+  done
+  for i in "${!parts[@]}"; do
+    [[ "$i" -eq 0 ]] || normalized+='/'
+    normalized+="${parts[$i]}"
+  done
+  [[ "$normalized" == '/' ]] || normalized="/${normalized#/}"
+  printf '%s\n' "$normalized"
+}
+
 normalize_profile_path() {
   if [[ "$profile" != /* ]]; then
     profile="$PWD/$profile"
   fi
-  profile="$(realpath -m -- "$profile")"
+  profile="$(portable_normalize_path "$profile")"
 }
 
 # Detect only; never install or activate anything here.
@@ -228,7 +255,7 @@ validate_profile_shape() {
     fail 'Invalid profile ssh.mode: use desktop or local'
   fi
 
-  local count item role host fingerprint
+  local count item role host fingerprint user
   count="$(jq -r '.ssh.items | length' "$profile")"
   for ((item = 0; item < count; item++)); do
     jq -e ".ssh.items[$item] | type == \"object\"" "$profile" >/dev/null ||
@@ -236,11 +263,13 @@ validate_profile_shape() {
     role="$(jq -r ".ssh.items[$item].role // \"\"" "$profile")"
     host="$(jq -r ".ssh.items[$item].host // \"\"" "$profile")"
     fingerprint="$(jq -r ".ssh.items[$item].expected_fingerprint // \"\"" "$profile")"
+    user="$(jq -r ".ssh.items[$item].user // \"git\"" "$profile")"
     [[ -n "$role" ]] || fail "SSH profile item $item is missing role"
     [[ "$role" =~ ^[A-Za-z0-9._-]+$ ]] || fail "Invalid SSH profile role: $role"
     [[ -n "$host" ]] || fail "SSH profile item $role is missing host"
     [[ "$host" =~ ^[A-Za-z0-9._-]+$ ]] || fail "Invalid SSH profile host: $host"
     [[ -n "$fingerprint" ]] || fail "SSH profile item $role is missing expected_fingerprint"
+    [[ -n "$user" && "$user" =~ ^[A-Za-z0-9._-]+$ ]] || fail "SSH profile item $role has an invalid user"
     [[ "$fingerprint" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ||
       "$fingerprint" =~ ^MD5:([0-9A-Fa-f]{2}:){15}[0-9A-Fa-f]{2}$ ]] ||
       fail "SSH profile item $role has an invalid SHA256 or MD5 public-key fingerprint"
@@ -367,7 +396,7 @@ run_doctor() {
   if [[ -r "$profile" ]]; then
     printf '[OK] profile readable: %s\n' "$profile"
     if command -v jq >/dev/null 2>&1; then
-      if jq -e '(.schema == 1) and (.gpg | type == "object") and (.ssh | type == "object")' "$profile" >/dev/null 2>&1; then
+      if validate_profile_shape >/dev/null 2>&1; then
         printf '[INFO] GPG fingerprint: %s\n' "$(profile_public_value '.gpg.fingerprint // ""')"
         printf '[INFO] SSH profile items: %s\n' "$(profile_public_value '.ssh.items | length')"
       else
@@ -387,8 +416,25 @@ run_doctor() {
     printf '[OK] authinfo working copy is unlocked (contents not displayed)\n'
   elif [[ -e "$REPO_DIR/common/authinfo/.authinfo" ]]; then
     printf '[BLOCKED] authinfo is missing, unreadable, or still locked\n'
+    status=1
   else
     printf '[BLOCKED] authinfo file is missing\n'
+    status=1
+  fi
+
+  if [[ -n "$components" ]]; then
+    case "$platform" in
+      omarchy)
+        if ! bash "$REPO_DIR/omarchy/install.sh" --doctor --only "$components"; then
+          status=1
+        fi
+        ;;
+      macos)
+        if ! bash "$REPO_DIR/macos/install.sh" --doctor --only "$components"; then
+          status=1
+        fi
+        ;;
+    esac
   fi
 
   printf '[INFO] Vault session is not queried or changed by --doctor\n'
@@ -409,7 +455,7 @@ print_readonly_plan() {
   case "$platform" in
     omarchy)
       printf '[PLAN] Omarchy installer would receive --dry-run\n'
-      if [[ "$dotfiles_only" != true && "$credentials_only" != true ]]; then
+      if [[ "$credentials_only" != true ]]; then
         args=(--dry-run)
         [[ -z "$components" ]] || args+=(--only "$components")
         bash "$REPO_DIR/omarchy/install.sh" "${args[@]}"
@@ -417,7 +463,7 @@ print_readonly_plan() {
       ;;
     macos)
       printf '[PLAN] macOS installer would receive --dry-run\n'
-      if [[ "$dotfiles_only" != true && "$credentials_only" != true ]]; then
+      if [[ "$credentials_only" != true ]]; then
         args=(--dry-run)
         [[ -z "$components" ]] || args+=(--only "$components")
         bash "$REPO_DIR/macos/install.sh" "${args[@]}"
@@ -534,10 +580,25 @@ resolve_vault_item() {
     fail 'Vault item response is missing an id/type; unsupported or malformed item'
 }
 
+capture_jq_raw() {
+  local item_file="$1" query="$2" output_name="$3"
+  local captured sentinel=$'\034'
+  captured="$(
+    jq -r "$query" "$item_file"
+    printf '%s' "$sentinel"
+  )"
+  captured="${captured%"$sentinel"}"
+  printf -v "$output_name" '%s' "$captured"
+}
+
 item_field_value() {
   local item_file="$1" field_name="$2" output_name="$3"
-  local value
-  value="$(jq -r --arg name "$field_name" '[.fields[]? | select(.name == $name) | .value // empty] | first // ""' "$item_file")"
+  local value sentinel=$'\034'
+  value="$(
+    jq -r --arg name "$field_name" '[.fields[]? | select(.name == $name) | .value // empty] | first // ""' "$item_file"
+    printf '%s' "$sentinel"
+  )"
+  value="${value%"$sentinel"}"
   printf -v "$output_name" '%s' "$value"
 }
 
@@ -565,7 +626,7 @@ normalize_gnupg_home() {
   if [[ "$requested" != /* ]]; then
     requested="$PWD/$requested"
   fi
-  printf '%s\n' "$(realpath -m -- "$requested")"
+  printf '%s\n' "$(portable_normalize_path "$requested")"
 }
 
 setup_gpg() {
@@ -722,7 +783,18 @@ setup_gpg() {
 }
 
 normalize_ssh_fingerprint() {
-  printf '%s' "$1" | tr '[:lower:]' '[:upper:]' | tr -d ' :\n-' | sed 's/^SHA256//; s/^MD5//'
+  local value="$1"
+  case "$value" in
+    SHA256:*)
+      printf '%s' "$value"
+      ;;
+    MD5:*)
+      printf 'MD5:%s' "$(printf '%s' "${value#MD5:}" | tr '[:upper:]' '[:lower:]' | tr -d ' :\n-')"
+      ;;
+    *)
+      printf '%s' "$value"
+      ;;
+  esac
 }
 
 ssh_public_fingerprint() {
@@ -778,7 +850,7 @@ normalize_ssh_dir() {
   if [[ "$requested" != /* ]]; then
     requested="$PWD/$requested"
   fi
-  printf '%s\n' "$(realpath -m -- "$requested")"
+  printf '%s\n' "$(portable_normalize_path "$requested")"
 }
 
 detect_desktop_ssh_socket() {
@@ -787,7 +859,7 @@ detect_desktop_ssh_socket() {
     if [[ "$explicit" != /* ]]; then
       explicit="$HOME/$explicit"
     fi
-    explicit="$(realpath -m -- "$explicit")"
+    explicit="$(portable_normalize_path "$explicit")"
     printf '%s\n' "$explicit"
     return 0
   fi
@@ -841,7 +913,7 @@ ensure_managed_env_file() {
 }
 
 ensure_managed_ssh_block() {
-  local ssh_dir="$1" host="$2" role="$3" mode="$4" identity="$5" socket="$6"
+  local ssh_dir="$1" host="$2" role="$3" user="$4" mode="$5" identity="$6" socket="$7"
   local config_file="$ssh_dir/config"
   local marker_start="# dotfiles-bootstrap:$role:start"
   local marker_end="# dotfiles-bootstrap:$role:end"
@@ -868,9 +940,9 @@ ensure_managed_ssh_block() {
   if [[ "$mode" == desktop ]]; then
     identity_agent="  IdentityAgent $(shell_quote "$socket")\n"
   fi
-  block="$(printf '%s\nHost %s\n%s  IdentityFile %s\n  IdentitiesOnly yes\n  PasswordAuthentication no\n  KbdInteractiveAuthentication no\n  PubkeyAuthentication yes\n  StrictHostKeyChecking yes\n%s\n' \
-    "$marker_start" "$host" "$identity_agent" "$(shell_quote "$identity")" "$marker_end")"
-  printf '%b' "$block" >>"$temp"
+  block="$(printf '%s\nHost %s\n  User %s\n%s  IdentityFile %s\n  IdentitiesOnly yes\n  PasswordAuthentication no\n  KbdInteractiveAuthentication no\n  PubkeyAuthentication yes\n  StrictHostKeyChecking yes\n%s' \
+    "$marker_start" "$host" "$user" "$identity_agent" "$(shell_quote "$identity")" "$marker_end")"
+  printf '%b\n' "$block" >>"$temp"
   chmod 600 -- "$temp"
   if [[ -f "$config_file" ]] && cmp -s -- "$config_file" "$temp"; then
     rm -f -- "$temp"
@@ -882,9 +954,36 @@ ensure_managed_ssh_block() {
 
 ensure_restored_key_file() {
   local target="$1" content="$2" public_mode=${3:-600}
+  local existing existing_public incoming_public sentinel=$'\034'
+  while [[ "$content" == *$'\n' ]]; do
+    content="${content%$'\n'}"
+  done
+  content+=$'\n'
   if [[ -e "$target" || -L "$target" ]]; then
     [[ -f "$target" && ! -L "$target" ]] || fail "Refusing to replace unrelated SSH key path: $target"
-    cmp -s -- "$target" <(printf '%s' "$content") || fail "Existing SSH key conflicts with the vault key: $target"
+    existing="$(
+      cat "$target"
+      printf '%s' "$sentinel"
+    )"
+    existing="${existing%"$sentinel"}"
+    while [[ "$existing" == *$'\n' ]]; do
+      existing="${existing%$'\n'}"
+    done
+    existing+=$'\n'
+    if [[ "$public_mode" == 644 && "$target" == *.pub ]]; then
+      existing_public="$(
+        printf '%s' "$existing" >"$credential_temp/existing-public.pub"
+        ssh_public_fingerprint "$credential_temp/existing-public.pub"
+      )"
+      incoming_public="$(
+        printf '%s' "$content" >"$credential_temp/incoming-public.pub"
+        ssh_public_fingerprint "$credential_temp/incoming-public.pub"
+      )"
+      [[ -n "$existing_public" && "$existing_public" == "$incoming_public" ]] ||
+        fail "Existing SSH public key conflicts with the vault key: $target"
+    else
+      [[ "$existing" == "$content" ]] || fail "Existing SSH key conflicts with the vault key: $target"
+    fi
   else
     printf '%s' "$content" >"$target"
   fi
@@ -896,45 +995,52 @@ extract_native_or_field_value() {
   local value
   case "$kind" in
     private)
-      value="$(jq -r '
+      capture_jq_raw "$item_file" '
         .login.sshKey.privateKey //
         .sshKey.privateKey //
         .login.privateKey //
         .data.privateKey //
         .privateKey //
         empty
-      ' "$item_file")"
+      ' value
       ;;
     public)
-      value="$(jq -r '
+      capture_jq_raw "$item_file" '
         .login.sshKey.publicKey //
         .sshKey.publicKey //
         .login.publicKey //
         .data.publicKey //
         .publicKey //
         empty
-      ' "$item_file")"
+      ' value
       ;;
     passphrase)
-      value="$(jq -r '
+      capture_jq_raw "$item_file" '
         .login.sshKey.passphrase //
         .sshKey.passphrase //
         .login.passphrase //
         .passphrase //
         empty
-      ' "$item_file")"
+      ' value
       ;;
   esac
   if [[ -z "$value" && -n "$field_name" ]]; then
-    value="$(jq -r --arg name "$field_name" '[.fields[]? | select(.name == $name) | .value // empty] | first // ""' "$item_file")"
+    local sentinel=$'\034'
+    value="$(
+      jq -r --arg name "$field_name" '[.fields[]? | select(.name == $name) | .value // empty] | first // ""' "$item_file"
+      printf '%s' "$sentinel"
+    )"
+    value="${value%"$sentinel"}"
   fi
   printf -v "$output_name" '%s' "$value"
 }
 
 setup_ssh() {
+  local -a seen_hosts=()
   local profile_mode effective_mode item_count item index item_id item_ref item_type profile_type
-  local role host filename expected field_private field_public field_passphrase
+  local role host user filename expected field_private field_public field_passphrase
   local item_file private_key public_key passphrase private_file public_file passphrase_file askpass_file
+  local temp_private_file derived_fingerprint vault_fingerprint
   local ssh_dir socket config_home env_file desktop_socket
 
   require_cmd ssh
@@ -959,10 +1065,10 @@ setup_ssh() {
   mkdir -p -- "$ssh_dir" || fail 'Could not prepare the SSH directory'
   chmod 700 -- "$ssh_dir"
 
-  declare -A seen_hosts=()
   for ((index = 0; index < item_count; index++)); do
     role="$(jq -r ".ssh.items[$index].role // \"\"" "$profile")"
     host="$(jq -r ".ssh.items[$index].host // \"\"" "$profile")"
+    user="$(jq -r ".ssh.items[$index].user // \"git\"" "$profile")"
     filename="$(jq -r ".ssh.items[$index].filename // \"id_ed25519_$role\"" "$profile")"
     expected="$(jq -r ".ssh.items[$index].expected_fingerprint // \"\"" "$profile")"
     item_id="$(jq -r ".ssh.items[$index].item_id // \"\"" "$profile")"
@@ -973,9 +1079,12 @@ setup_ssh() {
     field_passphrase="$(jq -r ".ssh.items[$index].fields.passphrase // \"Passphrase\"" "$profile")"
 
     [[ -n "$role" && -n "$host" && -n "$expected" ]] || fail 'SSH profile item is missing role, host, or expected_fingerprint'
+    [[ "$user" =~ ^[A-Za-z0-9._-]+$ ]] || fail "SSH profile item $role has an invalid user"
     [[ "$filename" =~ ^[A-Za-z0-9._-]+$ ]] || fail "Unsafe SSH key filename: $filename"
-    [[ -z "${seen_hosts[$host]:-}" ]] || fail "Duplicate SSH profile host: $host"
-    seen_hosts["$host"]=1
+    for seen_host in "${seen_hosts[@]}"; do
+      [[ "$seen_host" != "$host" ]] || fail "Duplicate SSH profile host: $host"
+    done
+    seen_hosts+=("$host")
 
     item_file="$credential_temp/ssh-item-$index.json"
     resolve_vault_item "$item_id" "$item_ref" "$item_file"
@@ -1015,23 +1124,32 @@ setup_ssh() {
       chmod 600 -- "$credential_temp/ssh-public-$index.pub"
       validate_ssh_public_key "$credential_temp/ssh-public-$index.pub" "$expected"
       ensure_restored_key_file "$public_file" "$public_key" 644
-      ensure_managed_ssh_block "$ssh_dir" "$host" "$role" desktop "$public_file" "$desktop_socket"
+      ensure_managed_ssh_block "$ssh_dir" "$host" "$role" "$user" desktop "$public_file" "$desktop_socket"
     else
       [[ -n "$private_key" ]] || fail "Local SSH setup for $role requires a private key"
       private_file="$ssh_dir/$filename"
       public_file="$private_file.pub"
-      ensure_restored_key_file "$private_file" "$private_key" 600
-      if [[ -z "$public_key" ]]; then
-        if ! derive_ssh_public "$private_file" "$credential_temp/ssh-public-$index.pub" "$passphrase_file" "$askpass_file"; then
-          fail "Could not derive the public key for $role; provide the public key field explicitly"
-        fi
-        public_key="$(cat "$credential_temp/ssh-public-$index.pub")"
+
+      temp_private_file="$credential_temp/ssh-private-$index"
+      ensure_restored_key_file "$temp_private_file" "$private_key" 600
+      if ! derive_ssh_public "$temp_private_file" "$credential_temp/ssh-public-$index.pub" "$passphrase_file" "$askpass_file"; then
+        fail "Could not decrypt or derive the local SSH private key for $role; check the passphrase"
       fi
-      printf '%s\n' "$public_key" >"$credential_temp/ssh-public-$index.pub"
-      chmod 600 -- "$credential_temp/ssh-public-$index.pub"
+
       validate_ssh_public_key "$credential_temp/ssh-public-$index.pub" "$expected"
+      derived_fingerprint="$(ssh_public_fingerprint "$credential_temp/ssh-public-$index.pub")"
+      if [[ -n "$public_key" ]]; then
+        printf '%s\n' "$public_key" >"$credential_temp/ssh-vault-public-$index.pub"
+        chmod 600 -- "$credential_temp/ssh-vault-public-$index.pub"
+        vault_fingerprint="$(ssh_public_fingerprint "$credential_temp/ssh-vault-public-$index.pub")"
+        [[ -n "$vault_fingerprint" && "$vault_fingerprint" == "$derived_fingerprint" ]] ||
+          fail "Vault public key does not agree with the decrypted private key for $role"
+      fi
+
+      public_key="$(cat "$credential_temp/ssh-public-$index.pub")"
+      ensure_restored_key_file "$private_file" "$private_key" 600
       ensure_restored_key_file "$public_file" "$public_key" 644
-      ensure_managed_ssh_block "$ssh_dir" "$host" "$role" local "$private_file" ''
+      ensure_managed_ssh_block "$ssh_dir" "$host" "$role" "$user" local "$private_file" ''
 
       if [[ -n "${SSH_AUTH_SOCK:-}" ]]; then
         create_ssh_askpass "$passphrase_file" "$askpass_file"
@@ -1047,7 +1165,7 @@ setup_ssh() {
   if [[ "$config_home" != /* ]]; then
     config_home="$PWD/$config_home"
   fi
-  env_file="$(realpath -m -- "$config_home/dotfiles/ssh-agent.env")"
+  env_file="$(portable_normalize_path "$config_home/dotfiles/ssh-agent.env")"
   if [[ "$effective_mode" == desktop ]]; then
     ensure_managed_env_file "$env_file" "$desktop_socket"
   fi
@@ -1061,7 +1179,8 @@ setup_ssh() {
 
 run_isolated_ssh_check() {
   local count index role host filename expected item_id item_ref item_file item_type
-  local ssh_dir config_home public_file socket profile_socket isolated_config selected_host selected_role selected_user
+  local ssh_dir config_home public_file private_file socket profile_socket isolated_config selected_host selected_role selected_user
+  local derived_public passphrase_file askpass_file batch_mode identity_file smoke_private_file
   local status remote_command output_file
 
   require_cmd ssh
@@ -1082,6 +1201,7 @@ run_isolated_ssh_check() {
         selected_host="$host"
         selected_role="$role"
         selected_user="$(jq -r ".ssh.items[$index].user // \"git\"" "$profile")"
+        expected="$(jq -r ".ssh.items[$index].expected_fingerprint // \"\"" "$profile")"
         filename="$(jq -r ".ssh.items[$index].filename // \"id_ed25519_$role\"" "$profile")"
         break
       fi
@@ -1090,7 +1210,7 @@ run_isolated_ssh_check() {
   [[ -n "$selected_role" ]] || fail 'No SSH profile item matched --ssh-host'
 
   public_file="$ssh_dir/$filename.pub"
-  [[ -f "$public_file" ]] || fail "SSH public key is missing: $public_file; rerun setup before --ssh-check"
+  private_file="$ssh_dir/$filename"
 
   profile_mode="$(jq -r '.ssh.mode // "desktop"' "$profile")"
   profile_mode="${ssh_mode:-$profile_mode}"
@@ -1103,10 +1223,39 @@ run_isolated_ssh_check() {
     socket=
   fi
 
+  if [[ "$profile_mode" == desktop ]]; then
+    [[ -f "$public_file" ]] || fail "SSH public key is missing: $public_file; rerun setup before --ssh-check"
+    validate_ssh_public_key "$public_file" "$expected"
+  else
+    [[ -f "$private_file" ]] || fail "SSH private key is missing: $private_file; rerun setup before --ssh-check"
+    derived_public="$credential_temp/ssh-smoke-public-$index.pub"
+    passphrase_file="$credential_temp/ssh-passphrase-$index"
+    askpass_file="$credential_temp/ssh-smoke-askpass-$index"
+    if [[ -f "$passphrase_file" ]]; then
+      smoke_private_file="$credential_temp/ssh-private-$index"
+      [[ -f "$smoke_private_file" ]] || smoke_private_file="$private_file"
+      if ! derive_ssh_public "$smoke_private_file" "$derived_public" "$passphrase_file" "$askpass_file"; then
+        if [[ -f "$passphrase_file" ]]; then
+          fail "Could not derive or verify the local SSH private key for $selected_role (passphrase state present)"
+        else
+          fail "Could not derive or verify the local SSH private key for $selected_role (passphrase state missing)"
+        fi
+      fi
+    else
+      if ! ssh-keygen -y -f "$private_file" >"$derived_public" 2>/dev/null; then
+        fail "Could not derive or verify the local SSH private key for $selected_role"
+      fi
+    fi
+    chmod 600 -- "$derived_public"
+    validate_ssh_public_key "$derived_public" "$expected"
+  fi
+
   isolated_config="$credential_temp/isolated-ssh-config"
   identity_file="$public_file"
+  batch_mode=yes
   if [[ "$profile_mode" == local ]]; then
     identity_file="$ssh_dir/$filename"
+    batch_mode=no
   fi
   cat >"$isolated_config" <<EOF
 Host *
@@ -1115,7 +1264,8 @@ Host *
   PasswordAuthentication no
   KbdInteractiveAuthentication no
   PubkeyAuthentication yes
-  BatchMode yes
+  BatchMode $batch_mode
+  NumberOfPasswordPrompts 0
   StrictHostKeyChecking yes
 EOF
   chmod 600 -- "$isolated_config"

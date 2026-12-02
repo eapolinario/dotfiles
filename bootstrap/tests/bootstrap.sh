@@ -60,6 +60,8 @@ export XDG_CONFIG_HOME="$HOME/.config"
 export DOTFILES_SSH_DIR="$HOME/.ssh-fixture"
 export GNUPGHOME="$HOME/.gnupg-fixture"
 export PATH="$TEST_DIR/bin:$PATH"
+unset SSH_AUTH_SOCK SSH_AGENT_PID
+export SSH_AUTH_SOCK=
 export MOCK_REPO="$fixture"
 export MOCK_BW_LOG="$TEST_DIR/bw.log"
 export MOCK_GITCRYPT_LOG="$TEST_DIR/gitcrypt.log"
@@ -247,6 +249,15 @@ before="$(snapshot "$HOME")"
 succeeds bash "$fixture/bootstrap.sh" --doctor --platform nixos
 [[ "$(snapshot "$HOME")" == "$before" ]] || fail 'doctor changed the fixture home'
 [[ ! -e "$MOCK_BW_LOG" ]] || fail 'doctor queried Bitwarden'
+printf '\0GITCRYPT\0fixture ciphertext\n' >"$fixture/common/authinfo/.authinfo"
+fails 'still locked' bash "$fixture/bootstrap.sh" --doctor --platform nixos
+
+if grep -Fq 'declare -A' "$fixture/bootstrap.sh" "$fixture/macos/install.sh"; then
+  fail 'macOS/Bash 3-compatible entrypoints still use associative arrays'
+fi
+if grep -Fq 'realpath --relative-to' "$fixture/macos/install.sh" || grep -Fq 'realpath -m' "$fixture/macos/install.sh"; then
+  fail 'macOS adapter still uses GNU-only realpath options'
+fi
 
 fails 'Credential profile is missing or unreadable' bash "$fixture/bootstrap.sh" --dry-run --platform nixos --profile "$TEST_DIR/no-profile.json"
 fails 'Unknown option' bash "$fixture/bootstrap.sh" --no-such-option
@@ -265,7 +276,14 @@ succeeds bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --prof
 [[ "$(stat -c '%a' "$DOTFILES_SSH_DIR/id_ed25519_github")" == 600 ]] || fail 'SSH private key mode is wrong'
 [[ ! -L "$DOTFILES_SSH_DIR/id_ed25519_github" ]] || fail 'restored private key is a symlink'
 grep -Fq '# dotfiles-bootstrap:github:start' "$DOTFILES_SSH_DIR/config"
+grep -Fq '  User git' "$DOTFILES_SSH_DIR/config"
+grep -Fq '# dotfiles-bootstrap:github:end' "$DOTFILES_SSH_DIR/config"
 [[ "$(grep -Fc '# dotfiles-bootstrap:github:start' "$DOTFILES_SSH_DIR/config")" == 1 ]] || fail 'SSH config block duplicated'
+
+# Normalize a missing final newline without treating an otherwise identical key as foreign.
+printf '%s' "$(cat "$DOTFILES_SSH_DIR/id_ed25519_github")" >"$DOTFILES_SSH_DIR/id_ed25519_github"
+printf '%s' "$(cat "$DOTFILES_SSH_DIR/id_ed25519_github.pub")" >"$DOTFILES_SSH_DIR/id_ed25519_github.pub"
+succeeds bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$fixture/bootstrap/profile.json"
 
 # A rerun preserves the key and idempotently replaces only its marked block.
 succeeds bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$fixture/bootstrap/profile.json"
@@ -281,6 +299,16 @@ grep -Fxq 'foreign private key' "$DOTFILES_SSH_DIR/conflict-key" || fail 'confli
 # Fingerprint mismatch is rejected before import.
 jq '.ssh.items[0].expected_fingerprint="SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"' "$fixture/bootstrap/profile.json" >"$TEST_DIR/mismatch-profile.json"
 fails 'SSH public key fingerprint mismatch' bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$TEST_DIR/mismatch-profile.json"
+
+ssh_fingerprint_body="${SSH_FINGERPRINT#SHA256:}"
+lower_ssh_fingerprint="SHA256:$(printf '%s' "$ssh_fingerprint_body" | tr '[:upper:]' '[:lower:]')"
+jq --arg ssh "$lower_ssh_fingerprint" '.ssh.items[0].expected_fingerprint=$ssh' "$fixture/bootstrap/profile.json" >"$TEST_DIR/case-mismatch-profile.json"
+fails 'SSH public key fingerprint mismatch' bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$TEST_DIR/case-mismatch-profile.json"
+
+jq --rawfile private "$TEST_DIR/gpg-private.asc" '.fields |= map(if .name=="Private key" then .value=$private else . end)' "$TEST_DIR/ssh-item.json" >"$TEST_DIR/mismatch-private-item.json"
+export MOCK_SSH_ITEM="$TEST_DIR/mismatch-private-item.json"
+fails 'Could not decrypt or derive' bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$fixture/bootstrap/profile.json"
+export MOCK_SSH_ITEM="$TEST_DIR/ssh-item.json"
 
 # Bad GPG passphrase and mismatched GPG profile fail through synthetic items.
 jq --arg pass 'wrong-passphrase' '.fields[] |= (if .name=="Passphrase" then .value=$pass else . end)' "$MOCK_GPG_ITEM" >"$TEST_DIR/bad-gpg-item.json"
@@ -312,6 +340,9 @@ unset BW_SESSION
 export MOCK_BW_STATUS=unlocked
 rm -f "$MOCK_BW_LOG" "$MOCK_GITCRYPT_LOG" "$MOCK_OMARCHY_LOG"
 succeeds bash "$fixture/bootstrap.sh" --dotfiles-only --platform omarchy --profile "$fixture/bootstrap/profile.json" --components nvim
+rm -f "$MOCK_OMARCHY_LOG"
+succeeds bash "$fixture/bootstrap.sh" --dry-run --dotfiles-only --platform omarchy --profile "$fixture/bootstrap/profile.json" --components nvim
+grep -Fq -- '--dry-run --only nvim' "$MOCK_OMARCHY_LOG" || fail 'dotfiles-only dry-run omitted platform installer actions'
 [[ ! -e "$MOCK_BW_LOG" ]] || fail 'dotfiles-only queried Bitwarden'
 [[ ! -e "$MOCK_GITCRYPT_LOG" ]] || fail 'dotfiles-only unlocked git-crypt'
 grep -Fq -- '--only nvim' "$MOCK_OMARCHY_LOG" || fail 'dotfiles-only omitted component selection'
@@ -325,6 +356,7 @@ jq '.ssh.mode="desktop"' "$fixture/bootstrap/profile.json" >"$TEST_DIR/desktop-p
 succeeds bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --ssh-mode desktop --profile "$TEST_DIR/desktop-profile.json"
 [[ -f "${XDG_CONFIG_HOME}/dotfiles/ssh-agent.env" ]] || fail 'desktop SSH env file missing'
 grep -Fq 'IdentityAgent' "$DOTFILES_SSH_DIR/config" || fail 'desktop SSH config lacks IdentityAgent'
+grep -Fq '  User git' "$DOTFILES_SSH_DIR/config" || fail 'desktop SSH config lacks profile user'
 
 # Local network smoke uses IdentityFile, strict host checking, no password fallback.
 export BW_SESSION=fixture-session
@@ -336,6 +368,6 @@ succeeds bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --ssh-
 # A second strict check is rejected without dotfile/key setup only when setup files are removed.
 rm -rf -- "$DOTFILES_SSH_DIR"
 export MOCK_SSH_FAIL=0
-fails 'SSH public key is missing' bash "$fixture/bootstrap.sh" --dotfiles-only --platform nixos --ssh-check --profile "$fixture/bootstrap/profile.json" --ssh-host github.com
+fails 'SSH private key is missing' bash "$fixture/bootstrap.sh" --dotfiles-only --platform nixos --ssh-check --profile "$fixture/bootstrap/profile.json" --ssh-host github.com
 
 printf 'bootstrap fixtures: PASS\n'

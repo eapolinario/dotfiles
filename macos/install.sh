@@ -56,7 +56,7 @@ USAGE
 done
 
 if [[ -n "$SELECTION" ]]; then
-  declare -A selected_seen=()
+  selected_seen=()
   IFS=, read -r -a selected_list <<<"$SELECTION"
   for component in "${selected_list[@]}"; do
     case "$component" in
@@ -66,11 +66,13 @@ if [[ -n "$SELECTION" ]]; then
         exit 2
         ;;
     esac
-    [[ -z "${selected_seen[$component]:-}" ]] || {
-      printf 'Duplicate component: %s\n' "$component" >&2
-      exit 2
-    }
-    selected_seen["$component"]=1
+    for previous in "${selected_seen[@]}"; do
+      [[ "$previous" != "$component" ]] || {
+        printf 'Duplicate component: %s\n' "$component" >&2
+        exit 2
+      }
+    done
+    selected_seen+=("$component")
   done
 fi
 
@@ -115,6 +117,16 @@ authinfo_available() {
   return 0
 }
 
+doctor_cmd() {
+  local tool="$1" purpose="$2"
+  if command -v "$tool" >/dev/null 2>&1; then
+    printf '[OK] %s: %s\n' "$tool" "$purpose"
+  else
+    printf '[MISSING] %s: %s\n' "$tool" "$purpose"
+    doctor_status=1
+  fi
+}
+
 run_mkdir() {
   if [[ $DRY_RUN -eq 1 || $DOCTOR -eq 1 ]]; then
     printf '[dry-run] mkdir -p %q\n' "$*"
@@ -144,12 +156,40 @@ if [[ $DOCTOR -eq 1 ]]; then
       doctor_status=1
     fi
   done
-  if authinfo_available; then
-    printf '[OK] Unlocked authinfo is available (contents not displayed).\n'
-  else
-    authinfo_status=$?
-    [[ $authinfo_status -ne 2 ]] || exit "$authinfo_status"
+
+  if [[ -z "$SELECTION" ]] || selected authinfo; then
+    if authinfo_available; then
+      printf '[OK] Unlocked authinfo is available (contents not displayed).\n'
+    else
+      authinfo_status=$?
+      [[ $authinfo_status -ne 2 ]] || exit "$authinfo_status"
+      doctor_status=1
+    fi
   fi
+
+  if [[ -n "$SELECTION" ]]; then
+    IFS=, read -r -a doctor_components <<<"$SELECTION"
+  else
+    doctor_components=(zsh authinfo pi claude copilot doom nvim aerospace ghostty pip sketchybar tmux brew)
+  fi
+  for component in "${doctor_components[@]}"; do
+    case "$component" in
+      doom)
+        doctor_cmd emacs 'Doom editor'
+        doctor_cmd doom 'Doom CLI bootstrap'
+        ;;
+      nvim) doctor_cmd nvim 'shared Neovim configuration' ;;
+      ghostty) doctor_cmd ghostty 'terminal' ;;
+      claude) doctor_cmd claude 'Claude Code CLI' ;;
+      copilot) doctor_cmd copilot 'GitHub Copilot CLI' ;;
+      pi) doctor_cmd pi 'pi coding agent' ;;
+      aerospace) doctor_cmd aerospace 'AeroSpace window manager' ;;
+      sketchybar) doctor_cmd sketchybar 'status bar' ;;
+      tmux) doctor_cmd tmux 'terminal multiplexer' ;;
+      zsh) doctor_cmd zsh 'interactive shell' ;;
+      pip) doctor_cmd python3 'Python package tooling' ;;
+    esac
+  done
   exit "$doctor_status"
 fi
 
@@ -173,8 +213,13 @@ echo "$CONFIG_HOME"
 if selected zsh; then
   run_stow -d "$SCRIPT_DIR" -vt ~ zsh
 fi
-if selected authinfo && authinfo_available; then
-  run_stow -d "$SCRIPT_DIR/../common" -vt ~ authinfo
+if selected authinfo; then
+  if authinfo_available; then
+    run_stow -d "$SCRIPT_DIR/../common" -vt ~ authinfo
+  else
+    authinfo_status=$?
+    [[ $authinfo_status -ne 2 ]] || exit "$authinfo_status"
+  fi
 fi
 
 # pi keeps auth.json and sessions/ alongside settings.json under ~/.pi/agent.
@@ -196,13 +241,10 @@ if selected claude; then
       [[ -d "$skill" ]] || continue
       name="$(basename "$skill")"
       target="$HOME/.claude/skills/$name"
-      if [[ -L "$target" ]]; then
-        resolved="$(realpath -m -- "$target")"
-        [[ "$resolved" == "$skill" ]] || continue
-      elif [[ -e "$target" ]]; then
+      if [[ -e "$target" || -L "$target" ]]; then
         continue
       else
-        ln -s -- "$(realpath --relative-to="$HOME/.claude/skills" "$skill")" "$target"
+        ln -s -- "$skill" "$target"
       fi
     done
   fi
@@ -217,13 +259,10 @@ if selected copilot; then
       [[ -d "$skill" ]] || continue
       name="$(basename "$skill")"
       target="$HOME/.copilot/skills/$name"
-      if [[ -L "$target" ]]; then
-        resolved="$(realpath -m -- "$target")"
-        [[ "$resolved" == "$skill" ]] || continue
-      elif [[ -e "$target" ]]; then
+      if [[ -e "$target" || -L "$target" ]]; then
         continue
       else
-        ln -s -- "$(realpath --relative-to="$HOME/.copilot/skills" "$skill")" "$target"
+        ln -s -- "$skill" "$target"
       fi
     done
   fi
