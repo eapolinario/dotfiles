@@ -1665,7 +1665,6 @@ run_credential_setup() {
 main() {
   parse_args "$@"
   normalize_profile_path
-  detect_platform
 
   if [[ "$vault_list" == true ]]; then
     list_vault_items
@@ -1680,6 +1679,8 @@ main() {
     set_vault_profile_refs
     return 0
   fi
+
+  detect_platform
 
   if [[ "$doctor" == true ]]; then
     run_doctor
