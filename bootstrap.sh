@@ -435,7 +435,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 run_doctor() {
-  local status=0 tool
+  local status=0 tool count ssh_profile_index ssh_profile_role ssh_profile_item_id ssh_profile_item_ref
   print_target
 
   for tool in git bash; do
@@ -497,6 +497,23 @@ run_doctor() {
   else
     printf '[BLOCKED] profile is missing or unreadable: %s\n' "$profile"
     status=1
+  fi
+
+  if [[ -r "$profile" ]]; then
+    if [[ -z "$(jq -r '.gpg.item_id // ""' "$profile" 2>/dev/null)" && -z "$(jq -r '.gpg.item_ref // ""' "$profile" 2>/dev/null)" ]]; then
+      printf '[BLOCKED] GPG profile item_id/item_ref is not configured\n'
+      status=1
+    fi
+    count="$(jq -r '.ssh.items | length' "$profile" 2>/dev/null || printf 0)"
+    for ((ssh_profile_index = 0; ssh_profile_index < count; ssh_profile_index++)); do
+      ssh_profile_role="$(jq -r ".ssh.items[$ssh_profile_index].role // \"\"" "$profile")"
+      ssh_profile_item_id="$(jq -r ".ssh.items[$ssh_profile_index].item_id // \"\"" "$profile")"
+      ssh_profile_item_ref="$(jq -r ".ssh.items[$ssh_profile_index].item_ref // \"\"" "$profile")"
+      if [[ -z "$ssh_profile_item_id" && -z "$ssh_profile_item_ref" ]]; then
+        printf '[BLOCKED] SSH profile item_id/item_ref is not configured for role=%s\n' "$ssh_profile_role"
+        status=1
+      fi
+    done
   fi
 
   if is_authinfo_unlocked; then
