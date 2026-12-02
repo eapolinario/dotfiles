@@ -57,6 +57,9 @@ from bootstrap.
 | `./bootstrap.sh --ssh-mode local --platform omarchy` | Explicit protected private-key restore alternative. |
 | `./bootstrap.sh --ssh-check --ssh-host github.com --platform omarchy` | Opt-in isolated GitHub SSH smoke check. |
 | `./bootstrap.sh --gpg-smoke --platform omarchy` | Opt-in GPG encrypt/decrypt/sign/verify checks. |
+| `./bootstrap.sh --list-vault-items` | Read-only Vault item ID/name/type listing; never prints item fields. |
+| `./bootstrap.sh --set-vault-ref gpg=EXACT-NAME` | Set the exact public GPG Secure Note reference in the profile. |
+| `./bootstrap.sh --set-vault-ref ssh.github=EXACT-NAME` | Set the exact public SSH item reference for the `github` role. |
 | `./bootstrap.sh --platform nixos --nixos-host fusion-vm` | Prepare/check NixOS, never switch. |
 | `./bootstrap.sh --platform nixos --nixos-host fusion-vm --apply-nixos --confirm-nixos` | Explicit NixOS switch; still never run first-install/deploy. |
 
@@ -75,6 +78,7 @@ the shared Stow components). An explicit NixOS host is required for apply mode.
 - custom Secure Note field names;
 - one SSH item per explicit host/role;
 - the SHA-256 public-key fingerprint for each SSH key;
+- trusted SSH host-key fingerprints from an operator-approved source;
 - an explicit SSH desktop socket or the desktop-agent mode.
 
 Bitwarden item resolution rejects missing and ambiguous exact-name matches. It

@@ -22,6 +22,8 @@ gpg_smoke=false
 nixos_host=
 apply_nixos=false
 confirm_nixos=false
+vault_list=false
+vault_ref_assignments=()
 credential_temp=
 owned_bw_session=false
 temporary_agent_pid=
@@ -62,6 +64,8 @@ usage() {
     '      --ssh-host HOST       Override the profile host for --ssh-check' \
     '      --ssh-command TEXT    Harmless command for a non-GitHub SSH check' \
     '      --gpg-smoke           Opt in to GPG encrypt/decrypt and sign/verify smoke checks' \
+    '      --list-vault-items    Read-only: list Vault item IDs/names/types; never print fields' \
+    '      --set-vault-ref K=V   Set exact public item refs (gpg=NAME or ssh.ROLE=NAME)' \
     '      --nixos-host HOST     NixOS host for an explicit switch' \
     '      --apply-nixos         Switch NixOS instead of stopping after prepare/check' \
     '      --confirm-nixos       Confirm the explicit NixOS switch' \
@@ -136,6 +140,13 @@ parse_args() {
         ;;
       --ssh-command=*) ssh_command="${1#*=}" ;;
       --gpg-smoke) gpg_smoke=true ;;
+      --list-vault-items) vault_list=true ;;
+      --set-vault-ref)
+        (($# >= 2)) && [[ -n "$2" && "$2" != --* ]] || fail "$1 requires K=V"
+        vault_ref_assignments+=("$2")
+        shift
+        ;;
+      --set-vault-ref=*) vault_ref_assignments+=("${1#*=}") ;;
       --nixos-host | --host)
         (($# >= 2)) && [[ -n "$2" && "$2" != --* ]] || fail "$1 requires a value"
         nixos_host="$2"
@@ -153,6 +164,9 @@ parse_args() {
     shift
   done
 
+  if [[ "$vault_list" == true && "${#vault_ref_assignments[@]}" -gt 0 ]]; then
+    fail '--list-vault-items and --set-vault-ref cannot be combined'
+  fi
   if [[ "$credentials_only" == true && "$dotfiles_only" == true ]]; then
     fail '--credentials-only and --dotfiles-only cannot be combined'
   fi
@@ -579,6 +593,57 @@ bw_status_state() {
       printf unknown
     fi
   fi
+}
+
+list_vault_items() {
+  require_cmd bw
+  require_cmd jq
+  setup_bitwarden_session
+  local items
+  if ! items="$(bw list items 2>/dev/null)"; then
+    fail 'Could not list Bitwarden items; resume after vault access is available'
+  fi
+  jq -r '.[] | [.id // "", (.name // ""), (.type // 0)] | @tsv' <<<"$items"
+}
+
+set_vault_profile_refs() {
+  local assignment key ref role temp
+  [[ -n "${vault_ref_assignments[*]}" ]] || fail 'No Vault references were supplied'
+  temp="$(mktemp "${profile}.tmp.XXXXXXXX")"
+  cleanup_paths+=("$temp")
+  cp -- "$profile" "$temp"
+
+  for assignment in "${vault_ref_assignments[@]}"; do
+    [[ "$assignment" == *=* ]] || fail "Invalid --set-vault-ref: use KEY=VALUE, got $assignment"
+    key="${assignment%%=*}"
+    ref="${assignment#*=}"
+    [[ -n "$key" && -n "$ref" ]] || fail 'Vault reference key and value must be non-empty'
+    if [[ "$key" == gpg ]]; then
+      jq --arg ref "$ref" '.gpg.item_id="" | .gpg.item_ref=$ref' "$temp" >"$temp.next"
+    elif [[ "$key" == ssh.* ]]; then
+      role="${key#ssh.}"
+      [[ -n "$role" ]] || fail 'SSH Vault reference role is missing'
+      jq --arg role "$role" --arg ref "$ref" '
+        if ([.ssh.items[]? | select(.role == $role)] | length) == 1
+        then (.ssh.items[] | select(.role == $role)).item_id="" |
+             (.ssh.items[] | select(.role == $role)).item_ref=$ref
+        else empty
+        end
+      ' "$temp" >"$temp.next"
+      if ! jq -e --arg role "$role" '[.ssh.items[]? | select(.role == $role)] | length == 1' "$temp.next" >/dev/null 2>&1; then
+        rm -f -- "$temp.next"
+        fail "Unknown SSH profile role: $role"
+      fi
+    else
+      rm -f -- "$temp.next"
+      fail "Unknown Vault reference key: $key"
+    fi
+    mv -- "$temp.next" "$temp"
+  done
+
+  chmod 600 -- "$temp"
+  mv -- "$temp" "$profile"
+  printf '[OK] Updated public Vault item references in %s\n' "$profile"
 }
 
 setup_bitwarden_session() {
@@ -1598,6 +1663,20 @@ main() {
   parse_args "$@"
   normalize_profile_path
   detect_platform
+
+  if [[ "$vault_list" == true ]]; then
+    list_vault_items
+    return 0
+  fi
+
+  if [[ "${#vault_ref_assignments[@]}" -gt 0 ]]; then
+    if [[ "$dry_run" == true || "$doctor" == true ]]; then
+      printf '[PLAN] No profile references would change in read-only mode\n'
+      return 0
+    fi
+    set_vault_profile_refs
+    return 0
+  fi
 
   if [[ "$doctor" == true ]]; then
     run_doctor

@@ -184,7 +184,7 @@ case "${1:-}" in
     if [[ "${MOCK_BW_LIST_AMBIGUOUS:-0}" == 1 ]]; then
       printf '[{"id":"one","name":"Fixture GPG"},{"id":"two","name":"Fixture GPG"}]\n'
     else
-      printf '[]\n'
+      printf '[{"id":"gpg-fixture","name":"Fixture GPG","type":2},{"id":"ssh-fixture","name":"Fixture SSH","type":5}]\n'
     fi
     ;;
   *) exit 44 ;;
@@ -286,6 +286,19 @@ fails 'Credential profile is missing or unreadable' bash "$fixture/bootstrap.sh"
 fails 'Unknown option' bash "$fixture/bootstrap.sh" --no-such-option
 fails '--apply-nixos requires --nixos-host' bash "$fixture/bootstrap.sh" --platform nixos --apply-nixos
 fails 'requires --confirm-nixos' bash "$fixture/bootstrap.sh" --platform nixos --nixos-host fixture-host --apply-nixos
+
+export BW_SESSION=fixture-session
+export MOCK_BW_STATUS=unlocked
+succeeds bash "$fixture/bootstrap.sh" --list-vault-items
+profile_before="$(snapshot "$fixture/bootstrap/profile.json")"
+cp -- "$fixture/bootstrap/profile.json" "$TEST_DIR/profile-before-ref.json"
+succeeds bash "$fixture/bootstrap.sh" --dry-run --set-vault-ref gpg=Fixture-GPG --set-vault-ref ssh.github=Fixture-GitHub
+[[ "$(snapshot "$fixture/bootstrap/profile.json")" == "$profile_before" ]] || fail 'dry-run vault-ref update changed profile'
+succeeds bash "$fixture/bootstrap.sh" --set-vault-ref gpg=Fixture-GPG --set-vault-ref ssh.github=Fixture-GitHub
+jq -e '.gpg.item_ref=="Fixture-GPG" and .ssh.items[0].item_ref=="Fixture-GitHub"' "$fixture/bootstrap/profile.json" >/dev/null || fail 'Vault ref update did not update profile'
+cp -- "$TEST_DIR/profile-before-ref.json" "$fixture/bootstrap/profile.json"
+export BW_SESSION=
+unset BW_SESSION
 
 # Valid locked-session flow with synthetic GPG/SSH and unlocked authinfo.
 export BW_SESSION=
