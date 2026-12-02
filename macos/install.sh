@@ -127,6 +127,31 @@ doctor_cmd() {
   fi
 }
 
+backup_macos_authinfo() {
+  local target="$HOME/.authinfo" backup_dir backup
+  [[ -e "$target" || -L "$target" ]] || return 0
+  if [[ -L "$target" ]]; then
+    return 0
+  fi
+  if [[ -f "$target" ]]; then
+    if [[ $DRY_RUN -eq 1 ]]; then
+      printf '[dry-run] would back up existing regular %s\n' "$target"
+      return 0
+    fi
+    backup_dir="$(mktemp -d "$HOME/.authinfo.backup.XXXXXXXX")"
+    chmod 700 -- "$backup_dir"
+    backup="$backup_dir/.authinfo"
+    mv -- "$target" "$backup"
+    chmod 600 -- "$backup"
+    printf '%s\t%s\n' "$target" "$backup" >"$backup_dir/RESTORE.tsv"
+    chmod 600 -- "$backup_dir/RESTORE.tsv"
+    printf 'Backed up existing authinfo to %s\n' "$backup_dir"
+  else
+    printf 'Refusing to replace non-file authinfo path: %s\n' "$target" >&2
+    exit 1
+  fi
+}
+
 run_mkdir() {
   if [[ $DRY_RUN -eq 1 || $DOCTOR -eq 1 ]]; then
     printf '[dry-run] mkdir -p %q\n' "$*"
@@ -215,7 +240,22 @@ if selected zsh; then
 fi
 if selected authinfo; then
   if authinfo_available; then
-    run_stow -d "$SCRIPT_DIR/../common" -vt ~ authinfo
+    if [[ $DRY_RUN -eq 1 ]]; then
+      backup_macos_authinfo
+      printf '[dry-run] ln -s %q %q\n' "$SCRIPT_DIR/../common/authinfo/.authinfo" "$HOME/.authinfo"
+    else
+      backup_macos_authinfo
+      source_authinfo="$SCRIPT_DIR/../common/authinfo/.authinfo"
+      if [[ -e "$HOME/.authinfo" || -L "$HOME/.authinfo" ]]; then
+        if [[ -L "$HOME/.authinfo" ]]; then
+          rm -f -- "$HOME/.authinfo"
+        else
+          printf 'Refusing to replace authinfo path after backup: %s\n' "$HOME/.authinfo" >&2
+          exit 1
+        fi
+      fi
+      ln -s -- "$source_authinfo" "$HOME/.authinfo"
+    fi
   else
     authinfo_status=$?
     [[ $authinfo_status -ne 2 ]] || exit "$authinfo_status"

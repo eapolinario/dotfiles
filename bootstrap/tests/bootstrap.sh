@@ -423,8 +423,18 @@ grep -Fq -- '--dry-run --only nvim' "$MOCK_OMARCHY_LOG" || fail 'dotfiles-only d
 grep -Fq -- '--only nvim' "$MOCK_OMARCHY_LOG" || fail 'dotfiles-only omitted component selection'
 
 before="$(snapshot "$HOME")"
+printf 'machine fixture.example.invalid login fixture password fixture-only\n' >"$fixture/common/authinfo/.authinfo"
 succeeds bash "$fixture/macos/install.sh" --dry-run --only nvim
 [[ "$(snapshot "$HOME")" == "$before" ]] || fail 'macOS adapter dry-run changed fixture home'
+printf 'existing local authinfo\n' >"$HOME/.authinfo"
+chmod 600 "$HOME/.authinfo"
+succeeds bash "$fixture/macos/install.sh" --only authinfo
+[[ -L "$HOME/.authinfo" ]] || fail 'macOS authinfo apply did not install an authinfo symlink'
+backup_dir="$(find "$HOME" -maxdepth 1 -type d -name '.authinfo.backup.*' -print | head -n 1)"
+[[ -n "$backup_dir" && -f "$backup_dir/.authinfo" ]] || fail 'macOS authinfo apply did not back up existing authinfo'
+grep -Fq 'existing local authinfo' "$backup_dir/.authinfo" || fail 'macOS authinfo backup lost existing credential file'
+rm -f -- "$HOME/.authinfo"
+rm -rf -- "$backup_dir"
 succeeds bash "$fixture/bootstrap.sh" --dry-run --platform nixos --nixos-host fixture-host
 [[ "$(snapshot "$HOME")" == "$before" ]] || fail 'NixOS dry-run changed fixture home'
 rm -f "${MOCK_MAKE_LOG:-/tmp/dotfiles-fixture-make.log}"

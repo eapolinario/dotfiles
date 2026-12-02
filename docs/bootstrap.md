@@ -85,6 +85,20 @@ Bitwarden item resolution rejects missing and ambiguous exact-name matches. It
 never guesses a key's scope from its item name. A key may serve several hosts,
 but each profile entry must state the host and expected public fingerprint.
 
+Fill real references on the target without copying any secret fields:
+
+```sh
+./bootstrap.sh --list-vault-items
+./bootstrap.sh --set-vault-ref gpg=EXACT-GPG-ITEM-NAME
+./bootstrap.sh --set-vault-ref ssh.github=EXACT-GITHUB-ITEM-NAME
+./bootstrap.sh --dry-run --profile bootstrap/profile.json
+```
+
+`--list-vault-items` synchronizes the CLI vault and prints only item IDs, names,
+and item types. `--set-vault-ref` mutates only public profile metadata and never
+copies item fields. Do not put item contents, passphrases, or `BW_SESSION` in chat,
+logs, or the profile.
+
 GPG entries must be Bitwarden Secure Notes containing `Private key`, `Public
 key`, and `Passphrase` fields (field names are configurable). The private/public
 primary fingerprints and the profile fingerprint must agree before import.
@@ -209,7 +223,9 @@ for a credentials-required dotfiles run.
 
 - Re-run `--dry-run` after profile or component changes.
 - Existing SSH/GPG configuration and keys are preserved; conflicts fail instead
-  of overwriting them.
+  of overwriting them. On macOS, an existing regular `~/.authinfo` is moved to a
+  private `~/.authinfo.backup.*` directory before Stow runs, so the previous
+  credential file can be restored from `RESTORE.tsv`.
 - Managed SSH config/env blocks are marked and replaced idempotently.
 - Temporary GPG/SSH files are mode `0600`/`0700` and removed on success, failure,
   and interruption; pre-existing credentials are not removed.
