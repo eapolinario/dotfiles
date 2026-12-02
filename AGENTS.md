@@ -29,8 +29,31 @@ Keep changes small, focused, and repo-specific. Prefer the documented install/ch
 - Re-run a command with `rtk bypass <cmd>` only when its output is unusable:
   unexpectedly empty, inconsistent with its exit code, or garbled.
 
+## Bootstrap another machine
+
+When helping bootstrap another machine, read `docs/bootstrap.md` first. Confirm
+the target machine, OS, architecture, shell, checkout path, and desired profile
+and components; do not assume the current machine is the target or install desktop
+components on a headless host. Start with read-only `./bootstrap.sh --dry-run`
+and `./bootstrap.sh --doctor`.
+
+Present an ordered checklist of missing prerequisites using verified platform
+commands. Distinguish required dependencies from optional/unselected components,
+and never claim package, runtime, SSH-agent, GPG-keyring, or dotfile destinations
+are the same location. For each step, explain what it installs and why, on which
+machine, in which working directory, at what destination, what privileges are
+required, what safe success check to run, and the exact resume command. Use
+repository entrypoints and official installation sources; never request private
+keys, passphrases, tokens, or `BW_SESSION` values in chat.
+
+Never mutate the control machine, enable unrelated services, weaken SSH host-key
+verification, run NixOS first-install/deploy workflows, or apply remote/system
+changes without explicit approval. Treat `nixos/deploy.sh`, `nixos-anywhere`, and
+disko as destructive and out of scope.
+
 ## Preferred entrypoints
 ### Repository root
+- Bootstrap another machine: read `docs/bootstrap.md`; preflight with `./bootstrap.sh --dry-run` and `./bootstrap.sh --doctor`
 - Install omarchy: `make install-omarchy`
 - Omarchy dry-run: `./omarchy/install.sh --dry-run`
 - Omarchy help: `./omarchy/install.sh --help`
@@ -68,6 +91,7 @@ Keep changes small, focused, and repo-specific. Prefer the documented install/ch
 - `macos/install.sh` or `macos/Brewfile`: run `brew bundle check` from `macos/` when on macOS.
 - `nixos/*.nix`, `nixos/modules`, `nixos/hosts`, `nixos/home`: run `cd nixos && make fmt && make check`.
 - Secrets-related files (`common/authinfo`, `.gitleaks.toml`, `gitleaks.baseline`): run `make gitleaks`.
+- Bootstrap changes (`bootstrap.sh`, `bootstrap/`, `docs/bootstrap.md`): run `bash -n`, `shellcheck -S warning`, and fixture tests from `bootstrap/tests/` when present.
 
 ## Safety and repo-specific constraints
 - Preserve the stow-managed layout; do not edit generated symlink targets in `$HOME` or under live config directories.

@@ -35,9 +35,9 @@ enter the application phase. See `omarchy/README.md`.
 
 | Layer or module | Owns | Must not own | Evidence |
 |-----------------|------|--------------|----------|
-| Root orchestration (`Makefile`, `readme.org`) | Human-facing entrypoints and repo overview | Platform-specific implementation details | `Makefile`, `readme.org` |
+| Root orchestration (`Makefile`, `bootstrap.sh`, `bootstrap/profile.json`, `readme.org`) | Credential-aware bootstrap entrypoint, public profile metadata, and repo overview | Secret payload storage or OS-specific dotfile implementation | `Makefile`, `bootstrap.sh`, `bootstrap/profile.json`, `readme.org` |
 | `omarchy/install.sh` | Component selection, read-only diagnostics/plans, XDG-correct Stow, backups/rollback, explicit service activation | Package installation, implicit cleanup, macOS management, NixOS evaluation | `omarchy/install.sh`, `omarchy/README.md` |
-| `macos/install.sh` | macOS stow flow, Homebrew application, service/bootstrap setup | NixOS host composition | `macos/install.sh` |
+| `macos/install.sh` | macOS stow flow, Homebrew application, service/bootstrap setup; write-free dry-run/doctor modes | Credential vault access or NixOS host composition | `macos/install.sh` |
 | `nixos/flake.nix` | Host metadata, flake inputs, outputs, and host/check derivation | macOS or Omarchy imperative install steps | `nixos/flake.nix` |
 | `nixos/hosts/*` | Host-specific machine settings such as boot, virtualization, display manager, and host name | Shared defaults that belong in `nixos/modules/common` | `nixos/hosts/fusion-vm/default.nix` |
 | `nixos/modules/common` | Shared system defaults for NixOS hosts | Per-host tweaks | `nixos/modules/common/default.nix` |
