@@ -1640,6 +1640,9 @@ apply_dotfiles() {
       bash "$REPO_DIR/macos/install.sh" "${args[@]}"
       ;;
     nixos)
+      if [[ -n "$components" ]]; then
+        fail 'NixOS host setup does not support --components; use --nixos-host and make host/host-manager checks instead'
+      fi
       require_cmd make
       require_cmd nix
       if [[ "$apply_nixos" == true ]]; then

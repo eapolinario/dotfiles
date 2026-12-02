@@ -223,6 +223,14 @@ exit 0
 SH
 chmod 755 "$TEST_DIR/bin/nix"
 
+cat >"$TEST_DIR/bin/make" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'args:%s\n' "$*" >>"${MOCK_MAKE_LOG:-/tmp/dotfiles-fixture-make.log}"
+exit 0
+SH
+chmod 755 "$TEST_DIR/bin/make"
+
 cat >"$TEST_DIR/bin/ssh-keyscan" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -419,6 +427,14 @@ succeeds bash "$fixture/macos/install.sh" --dry-run --only nvim
 [[ "$(snapshot "$HOME")" == "$before" ]] || fail 'macOS adapter dry-run changed fixture home'
 succeeds bash "$fixture/bootstrap.sh" --dry-run --platform nixos --nixos-host fixture-host
 [[ "$(snapshot "$HOME")" == "$before" ]] || fail 'NixOS dry-run changed fixture home'
+rm -f "${MOCK_MAKE_LOG:-/tmp/dotfiles-fixture-make.log}"
+succeeds bash "$fixture/bootstrap.sh" --dotfiles-only --platform nixos --nixos-host fixture-host --profile "$fixture/bootstrap/profile.json"
+grep -Fq 'check' "${MOCK_MAKE_LOG:-/tmp/dotfiles-fixture-make.log}" || fail 'NixOS prepare/check did not run make check'
+export MOCK_MAKE_LOG="$TEST_DIR/make.log"
+rm -f "$MOCK_MAKE_LOG"
+fails 'requires --confirm-nixos' bash "$fixture/bootstrap.sh" --dotfiles-only --platform nixos --nixos-host fixture-host --apply-nixos --profile "$fixture/bootstrap/profile.json"
+succeeds bash "$fixture/bootstrap.sh" --dotfiles-only --platform nixos --nixos-host fixture-host --apply-nixos --confirm-nixos --profile "$fixture/bootstrap/profile.json"
+grep -Fq 'switch' "$MOCK_MAKE_LOG" || fail 'confirmed NixOS switch did not run make switch'
 
 # Desktop agent mode writes a marked env/config block and public-only SSH key.
 export BW_SESSION=
