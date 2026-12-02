@@ -31,6 +31,17 @@ gpg_key_secret_was_present=false
 gpg_key_public_was_present=false
 gpg_key_homedir=
 gpg_key_fingerprint=
+gitcrypt_was_unlocked=false
+gitcrypt_unlocked_by_bootstrap=false
+ssh_config_was_present=false
+ssh_env_was_present=false
+ssh_known_hosts_was_present=false
+ssh_shell_was_present=false
+ssh_shell_file=
+ssh_shell_snapshot=
+ssh_config_snapshot=
+ssh_env_snapshot=
+ssh_known_hosts_snapshot=
 
 declare -a cleanup_paths=()
 
@@ -269,6 +280,9 @@ validate_profile_shape() {
     [[ -n "$host" ]] || fail "SSH profile item $role is missing host"
     [[ "$host" =~ ^[A-Za-z0-9._-]+$ ]] || fail "Invalid SSH profile host: $host"
     [[ -n "$fingerprint" ]] || fail "SSH profile item $role is missing expected_fingerprint"
+    if [[ "$(jq -r ".ssh.items[$item].host_key_fingerprints | type" "$profile")" != array ]]; then
+      fail "SSH profile item $role is missing host_key_fingerprints"
+    fi
     [[ -n "$user" && "$user" =~ ^[A-Za-z0-9._-]+$ ]] || fail "SSH profile item $role has an invalid user"
     [[ "$fingerprint" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ||
       "$fingerprint" =~ ^MD5:([0-9A-Fa-f]{2}:){15}[0-9A-Fa-f]{2}$ ]] ||
@@ -311,6 +325,59 @@ is_authinfo_unlocked() {
   [[ "$header" != '00474954435259505400' ]]
 }
 
+restore_partial_ssh_state() {
+  local target snapshot
+  if [[ "$ssh_config_was_present" == true ]]; then
+    target="$DOTFILES_SSH_DIR/config"
+    snapshot="$ssh_config_snapshot"
+    if [[ -n "$snapshot" && -f "$snapshot" ]]; then
+      mkdir -p -- "$(dirname "$target")"
+      cp -- "$snapshot" "$target"
+      chmod 600 -- "$target"
+    fi
+  elif [[ -n "${DOTFILES_SSH_DIR:-}" ]]; then
+    target="$(normalize_ssh_dir)/config"
+    [[ ! -f "$target" ]] || rm -f -- "$target"
+  fi
+
+  if [[ "$ssh_env_was_present" == true ]]; then
+    target="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/ssh-agent.env"
+    snapshot="$ssh_env_snapshot"
+    if [[ -n "$snapshot" && -f "$snapshot" ]]; then
+      mkdir -p -- "$(dirname "$target")"
+      cp -- "$snapshot" "$target"
+      chmod 600 -- "$target"
+    fi
+  elif [[ -n "${XDG_CONFIG_HOME:-}" ]]; then
+    target="${XDG_CONFIG_HOME}/dotfiles/ssh-agent.env"
+    [[ ! -f "$target" ]] || rm -f -- "$target"
+  fi
+
+  if [[ "$ssh_shell_was_present" == true ]]; then
+    target="$ssh_shell_file"
+    snapshot="$ssh_shell_snapshot"
+    if [[ -n "$snapshot" && -f "$snapshot" ]]; then
+      cp -- "$snapshot" "$target"
+      chmod 600 -- "$target"
+    fi
+  elif [[ -n "$ssh_shell_file" ]]; then
+    target="$ssh_shell_file"
+    [[ ! -f "$target" ]] || rm -f -- "$target"
+  fi
+
+  if [[ "$ssh_known_hosts_was_present" == true ]]; then
+    target="$(normalize_ssh_dir)/known_hosts"
+    snapshot="$ssh_known_hosts_snapshot"
+    if [[ -n "$snapshot" && -f "$snapshot" ]]; then
+      cp -- "$snapshot" "$target"
+      chmod 600 -- "$target"
+    fi
+  else
+    target="$(normalize_ssh_dir)/known_hosts"
+    [[ ! -f "$target" ]] || rm -f -- "$target"
+  fi
+}
+
 cleanup_temp() {
   local path
   if [[ -n "$temporary_agent_pid" ]]; then
@@ -323,6 +390,12 @@ cleanup_temp() {
     fi
     if [[ "$gpg_key_public_was_present" != true ]]; then
       gpg --batch --homedir "$gpg_key_homedir" --yes --delete-keys "$gpg_key_fingerprint" >/dev/null 2>&1 || true
+    fi
+  fi
+  if [[ "$credential_setup_complete" != true ]]; then
+    restore_partial_ssh_state
+    if [[ "$gitcrypt_unlocked_by_bootstrap" == true ]]; then
+      (cd "$REPO_DIR" && git-crypt lock >/dev/null 2>&1) || true
     fi
   fi
   for path in "${cleanup_paths[@]}"; do
@@ -547,6 +620,11 @@ setup_bitwarden_session() {
       ;;
     *) fail 'Could not determine a supported Bitwarden status (locked, unlocked, or unauthenticated)' ;;
   esac
+
+  if ! bw sync >/dev/null 2>&1; then
+    fail 'Could not synchronize the Bitwarden vault; resume after network/vault access is available'
+  fi
+  printf '[OK] Bitwarden vault synchronized\n'
 }
 
 resolve_vault_item() {
@@ -627,6 +705,46 @@ normalize_gnupg_home() {
     requested="$PWD/$requested"
   fi
   printf '%s\n' "$(portable_normalize_path "$requested")"
+}
+
+snapshot_partial_ssh_state() {
+  local ssh_dir config_file env_file known_hosts_file config_home shell_name
+  ssh_dir="$(normalize_ssh_dir)"
+  config_file="$ssh_dir/config"
+  config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+  [[ "$config_home" != /* ]] && config_home="$PWD/$config_home"
+  env_file="$(portable_normalize_path "$config_home/dotfiles/ssh-agent.env")"
+  known_hosts_file="$ssh_dir/known_hosts"
+
+  ssh_config_snapshot="$credential_temp/ssh-config.original"
+  ssh_env_snapshot="$credential_temp/ssh-env.original"
+  ssh_known_hosts_snapshot="$credential_temp/ssh-known-hosts.original"
+  ssh_shell_snapshot="$credential_temp/ssh-shell.original"
+  shell_name="$(basename "${SHELL:-}")"
+  case "$shell_name" in
+    bash) ssh_shell_file="$HOME/.bashrc" ;;
+    zsh) ssh_shell_file="$HOME/.zshrc" ;;
+  esac
+  if [[ -n "$ssh_shell_file" && -f "$ssh_shell_file" ]]; then
+    ssh_shell_was_present=true
+    cp -- "$ssh_shell_file" "$ssh_shell_snapshot"
+    chmod 600 -- "$ssh_shell_snapshot"
+  fi
+  if [[ -f "$config_file" ]]; then
+    ssh_config_was_present=true
+    cp -- "$config_file" "$ssh_config_snapshot"
+    chmod 600 -- "$ssh_config_snapshot"
+  fi
+  if [[ -f "$env_file" ]]; then
+    ssh_env_was_present=true
+    cp -- "$env_file" "$ssh_env_snapshot"
+    chmod 600 -- "$ssh_env_snapshot"
+  fi
+  if [[ -f "$known_hosts_file" ]]; then
+    ssh_known_hosts_was_present=true
+    cp -- "$known_hosts_file" "$ssh_known_hosts_snapshot"
+    chmod 600 -- "$ssh_known_hosts_snapshot"
+  fi
 }
 
 setup_gpg() {
@@ -775,10 +893,16 @@ setup_gpg() {
     fi
   fi
 
+  if is_authinfo_unlocked; then
+    gitcrypt_was_unlocked=true
+  fi
   if ! (cd "$REPO_DIR" && git-crypt unlock) >/dev/null 2>&1; then
     fail 'git-crypt unlock failed; the restored key does not authorize this repository'
   fi
   is_authinfo_unlocked || fail 'git-crypt unlock completed but common/authinfo/.authinfo is still unreadable or locked'
+  if [[ "$gitcrypt_was_unlocked" != true ]]; then
+    gitcrypt_unlocked_by_bootstrap=true
+  fi
   printf '[OK] GPG key and git-crypt authinfo verified without displaying credentials\n'
 }
 
@@ -853,6 +977,79 @@ normalize_ssh_dir() {
   printf '%s\n' "$(portable_normalize_path "$requested")"
 }
 
+verify_trusted_host_key() {
+  local host="$1" ssh_dir="$2" item_index="$3" keyscan_file known_hosts_file line actual_fingerprint
+  local count index fingerprint matched=false
+
+  require_cmd ssh-keyscan
+  require_cmd ssh-keygen
+  count="$(jq -r ".ssh.items[$item_index].host_key_fingerprints | length" "$profile")"
+  [[ "$count" -gt 0 ]] || fail "SSH profile item $host has no trusted host_key_fingerprints"
+
+  keyscan_file="$credential_temp/host-$item_index.keyscan"
+  known_hosts_file="$ssh_dir/known_hosts"
+  mkdir -p -- "$ssh_dir"
+  chmod 700 -- "$ssh_dir"
+  if ! ssh-keyscan -T 10 -t rsa,ecdsa,ed25519 "$host" >"$keyscan_file" 2>/dev/null; then
+    fail "Could not retrieve host keys for strict verification: $host"
+  fi
+  [[ -s "$keyscan_file" ]] || fail "Host-key scan returned no keys: $host"
+
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    printf '%s\n' "$line" >"$credential_temp/host-$item_index-one.pub"
+    actual_fingerprint="$(ssh-keygen -E sha256 -lf "$credential_temp/host-$item_index-one.pub" 2>/dev/null | awk 'NF >= 2 {print $2; exit}')"
+    [[ -n "$actual_fingerprint" ]] || continue
+    for ((index = 0; index < count; index++)); do
+      fingerprint="$(jq -r ".ssh.items[$item_index].host_key_fingerprints[$index]" "$profile")"
+      [[ "$actual_fingerprint" == "$fingerprint" ]] || continue
+      matched=true
+      break
+    done
+  done <"$keyscan_file"
+
+  [[ "$matched" == true ]] || fail "No SSH host key for $host matches the profile's trusted fingerprints"
+
+  if [[ "$ssh_known_hosts_was_present" != true && -f "$known_hosts_file" ]]; then
+    ssh_known_hosts_was_present=true
+    cp -- "$known_hosts_file" "$ssh_known_hosts_snapshot"
+    chmod 600 -- "$ssh_known_hosts_snapshot"
+  elif [[ "$ssh_known_hosts_was_present" != true && ! -e "$known_hosts_file" ]]; then
+    ssh_known_hosts_was_present=false
+  fi
+
+  if [[ -e "$known_hosts_file" || -L "$known_hosts_file" ]]; then
+    [[ -f "$known_hosts_file" && ! -L "$known_hosts_file" ]] || fail "Refusing to replace unrelated known_hosts file: $known_hosts_file"
+  fi
+
+  # Append only keys that both the server presented and the profile trusted.
+  local temp_known_hosts="$credential_temp/known_hosts-$item_index"
+  if [[ -f "$known_hosts_file" ]]; then
+    cat "$known_hosts_file" >"$temp_known_hosts"
+  fi
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    printf '%s\n' "$line" >"$credential_temp/host-$item_index-one.pub"
+    actual_fingerprint="$(ssh-keygen -E sha256 -lf "$credential_temp/host-$item_index-one.pub" 2>/dev/null | awk 'NF >= 2 {print $2; exit}')"
+    [[ -n "$actual_fingerprint" ]] || continue
+    for ((index = 0; index < count; index++)); do
+      fingerprint="$(jq -r ".ssh.items[$item_index].host_key_fingerprints[$index]" "$profile")"
+      if [[ "$actual_fingerprint" == "$fingerprint" ]]; then
+        grep -Fqx "$line" "$temp_known_hosts" 2>/dev/null || printf '%s\n' "$line" >>"$temp_known_hosts"
+        break
+      fi
+    done
+  done <"$keyscan_file"
+
+  chmod 600 -- "$temp_known_hosts"
+  if [[ -f "$known_hosts_file" ]] && cmp -s -- "$known_hosts_file" "$temp_known_hosts"; then
+    rm -f -- "$temp_known_hosts"
+  else
+    mv -- "$temp_known_hosts" "$known_hosts_file"
+    chmod 600 -- "$known_hosts_file"
+  fi
+}
+
 detect_desktop_ssh_socket() {
   local explicit="$1" candidate
   if [[ -n "$explicit" ]]; then
@@ -912,6 +1109,45 @@ ensure_managed_env_file() {
   fi
 }
 
+ensure_managed_shell_source() {
+  local env_file="$1" shell_name marker_start='# dotfiles-bootstrap:shell-source:start' marker_end='# dotfiles-bootstrap:shell-source:end'
+  local shell_file temp
+  shell_name="$(basename "${SHELL:-}")"
+  case "$shell_name" in
+    bash) shell_file="$HOME/.bashrc" ;;
+    zsh) shell_file="$HOME/.zshrc" ;;
+    *) return 0 ;;
+  esac
+  ssh_shell_file="$shell_file"
+
+  if [[ -e "$shell_file" || -L "$shell_file" ]]; then
+    [[ -f "$shell_file" && ! -L "$shell_file" ]] || fail "Refusing to replace unrelated shell startup file: $shell_file"
+  else
+    : >"$shell_file"
+    chmod 600 -- "$shell_file"
+  fi
+
+  temp="$(mktemp "$HOME/.dotfiles-shell-source.XXXXXXXX")"
+  cleanup_paths+=("$temp")
+  if grep -Fq "$marker_start" "$shell_file"; then
+    awk -v start="$marker_start" -v end="$marker_end" '
+      $0 == start {skip=1; next}
+      $0 == end {skip=0; next}
+      !skip {print}
+    ' "$shell_file" >"$temp"
+  else
+    cat "$shell_file" >"$temp"
+  fi
+  printf '%s\n[ -r %s ] && . %s\n%s\n' "$marker_start" "$(shell_quote "$env_file")" "$(shell_quote "$env_file")" "$marker_end" >>"$temp"
+  chmod 600 -- "$temp"
+  if cmp -s -- "$shell_file" "$temp"; then
+    rm -f -- "$temp"
+  else
+    mv -- "$temp" "$shell_file"
+    chmod 600 -- "$shell_file"
+  fi
+}
+
 ensure_managed_ssh_block() {
   local ssh_dir="$1" host="$2" role="$3" user="$4" mode="$5" identity="$6" socket="$7"
   local config_file="$ssh_dir/config"
@@ -940,8 +1176,8 @@ ensure_managed_ssh_block() {
   if [[ "$mode" == desktop ]]; then
     identity_agent="  IdentityAgent $(shell_quote "$socket")\n"
   fi
-  block="$(printf '%s\nHost %s\n  User %s\n%s  IdentityFile %s\n  IdentitiesOnly yes\n  PasswordAuthentication no\n  KbdInteractiveAuthentication no\n  PubkeyAuthentication yes\n  StrictHostKeyChecking yes\n%s' \
-    "$marker_start" "$host" "$user" "$identity_agent" "$(shell_quote "$identity")" "$marker_end")"
+  block="$(printf '%s\nHost %s\n  User %s\n  UserKnownHostsFile %s\n  GlobalKnownHostsFile /dev/null\n%s  IdentityFile %s\n  IdentitiesOnly yes\n  PasswordAuthentication no\n  KbdInteractiveAuthentication no\n  PubkeyAuthentication yes\n  StrictHostKeyChecking yes\n%s' \
+    "$marker_start" "$host" "$user" "$(shell_quote "$ssh_dir/known_hosts")" "$identity_agent" "$(shell_quote "$identity")" "$marker_end")"
   printf '%b\n' "$block" >>"$temp"
   chmod 600 -- "$temp"
   if [[ -f "$config_file" ]] && cmp -s -- "$config_file" "$temp"; then
@@ -1036,6 +1272,7 @@ extract_native_or_field_value() {
 }
 
 setup_ssh() {
+  snapshot_partial_ssh_state
   local -a seen_hosts=()
   local profile_mode effective_mode item_count item index item_id item_ref item_type profile_type
   local role host user filename expected field_private field_public field_passphrase
@@ -1085,6 +1322,8 @@ setup_ssh() {
       [[ "$seen_host" != "$host" ]] || fail "Duplicate SSH profile host: $host"
     done
     seen_hosts+=("$host")
+
+    verify_trusted_host_key "$host" "$ssh_dir" "$index"
 
     item_file="$credential_temp/ssh-item-$index.json"
     resolve_vault_item "$item_id" "$item_ref" "$item_file"
@@ -1151,13 +1390,8 @@ setup_ssh() {
       ensure_restored_key_file "$public_file" "$public_key" 644
       ensure_managed_ssh_block "$ssh_dir" "$host" "$role" "$user" local "$private_file" ''
 
-      if [[ -n "${SSH_AUTH_SOCK:-}" ]]; then
-        create_ssh_askpass "$passphrase_file" "$askpass_file"
-        if ! env DISPLAY=dotfiles-bootstrap SSH_ASKPASS_REQUIRE=force SSH_ASKPASS="$askpass_file" \
-          ssh-add "$private_file" >/dev/null 2>&1; then
-          fail "Could not add the local SSH key for $role to the existing agent; check the passphrase"
-        fi
-      fi
+      # Local mode restores the protected private key only. It deliberately
+      # never ssh-adds to a caller-owned agent or removes existing agent keys.
     fi
   done
 
@@ -1168,6 +1402,7 @@ setup_ssh() {
   env_file="$(portable_normalize_path "$config_home/dotfiles/ssh-agent.env")"
   if [[ "$effective_mode" == desktop ]]; then
     ensure_managed_env_file "$env_file" "$desktop_socket"
+    ensure_managed_shell_source "$env_file"
   fi
 
   if [[ "$effective_mode" == desktop ]]; then
@@ -1260,6 +1495,8 @@ run_isolated_ssh_check() {
   cat >"$isolated_config" <<EOF
 Host *
   IdentityFile $(shell_quote "$identity_file")
+  UserKnownHostsFile $(shell_quote "$ssh_dir/known_hosts")
+  GlobalKnownHostsFile /dev/null
   IdentitiesOnly yes
   PasswordAuthentication no
   KbdInteractiveAuthentication no

@@ -90,9 +90,16 @@ sshkeyfile="$TEST_DIR/id_ed25519_fixture"
 "${REAL_SSH_KEYGEN}" -q -t ed25519 -N 'fixture-ssh-passphrase' -C fixture -f "$sshkeyfile"
 SSH_FINGERPRINT="$("${REAL_SSH_KEYGEN}" -E sha256 -lf "$sshkeyfile.pub" | awk 'NF >= 2 {print $2; exit}')"
 [[ -n "$SSH_FINGERPRINT" ]] || fail 'could not generate fixture SSH key'
+export MOCK_HOST_PUBLIC="$sshkeyfile.pub"
 
 export MOCK_GPG_ITEM="$TEST_DIR/gpg-item.json"
 export MOCK_SSH_ITEM="$TEST_DIR/ssh-item.json"
+export MOCK_NATIVE_SSH_ITEM="$TEST_DIR/native-ssh-item.json"
+jq -n \
+  --rawfile private "$sshkeyfile" \
+  --rawfile public "$sshkeyfile.pub" \
+  '{id:"native-ssh-fixture",type:5,name:"Fixture Native SSH",login:{sshKey:{privateKey:$private,publicKey:$public,passphrase:"fixture-ssh-passphrase"}}}' >"$MOCK_NATIVE_SSH_ITEM"
+
 jq -n \
   --arg fp "$GPG_FINGERPRINT" \
   --rawfile private "$TEST_DIR/gpg-private.asc" \
@@ -123,6 +130,7 @@ jq --arg gpg "$GPG_FINGERPRINT" --arg ssh "$SSH_FINGERPRINT" --arg socket "$TEST
   .ssh.items[0].item_id="ssh-fixture" |
   .ssh.items[0].item_ref="" |
   .ssh.items[0].type="secure-note" |
+  .ssh.items[0].host_key_fingerprints=[$ssh] |
   .ssh.items[0].expected_fingerprint=$ssh
 ' "$REPO_DIR/bootstrap/profile.json" >"$fixture/bootstrap/profile.json"
 
@@ -149,6 +157,9 @@ case "${1:-}" in
       *) exit 40 ;;
     esac
     ;;
+  sync)
+    exit 0
+    ;;
   unlock)
     [[ "${MOCK_BW_UNLOCK_FAIL:-0}" != 1 ]] || exit 41
     printf 'fixture-session\n'
@@ -165,6 +176,7 @@ case "${1:-}" in
     case "$item_id" in
       gpg-fixture) cat "$MOCK_GPG_ITEM"; exit 0 ;;
       ssh-fixture) cat "$MOCK_SSH_ITEM"; exit 0 ;;
+      native-ssh-fixture) cat "$MOCK_NATIVE_SSH_ITEM"; exit 0 ;;
       *) exit 43 ;;
     esac
     ;;
@@ -190,6 +202,9 @@ if [[ "${1:-}" == unlock ]]; then
     printf 'machine fixture.example.invalid login fixture password fixture-only\n' >"$MOCK_REPO/common/authinfo/.authinfo"
   fi
 fi
+if [[ "${1:-}" == lock ]]; then
+  printf '\0GITCRYPT\0fixture ciphertext\n' >"$MOCK_REPO/common/authinfo/.authinfo"
+fi
 exit 0
 SH
 chmod 755 "$TEST_DIR/bin/git-crypt"
@@ -207,6 +222,14 @@ set -euo pipefail
 exit 0
 SH
 chmod 755 "$TEST_DIR/bin/nix"
+
+cat >"$TEST_DIR/bin/ssh-keyscan" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+read -r keytype keybody _ <"$MOCK_HOST_PUBLIC"
+printf 'github.com %s %s\n' "$keytype" "$keybody"
+SH
+chmod 755 "$TEST_DIR/bin/ssh-keyscan"
 
 cat >"$TEST_DIR/bin/ssh" <<'SH'
 #!/usr/bin/env bash
@@ -334,6 +357,37 @@ export MOCK_BW_LIST_AMBIGUOUS=1
 fails 'Vault item reference is ambiguous or missing' bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$TEST_DIR/ambiguous-profile.json"
 export MOCK_BW_LIST_AMBIGUOUS=0
 
+# Native SSH Login/SSH item types resolve and install just like secure-note backups.
+export BW_SESSION=fixture-session
+jq '.ssh.items[0].item_id="native-ssh-fixture" | .ssh.items[0].item_ref="" | .ssh.items[0].type="native"' "$fixture/bootstrap/profile.json" >"$TEST_DIR/native-profile.json"
+succeeds bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$TEST_DIR/native-profile.json"
+
+# An unauthenticated vault may use the interactive login mock and then continue.
+export BW_SESSION=
+unset BW_SESSION
+export MOCK_BW_STATUS=unauthenticated
+succeeds bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$fixture/bootstrap/profile.json"
+
+# Bad SSH passphrases fail before permanent private-key restoration.
+export BW_SESSION=fixture-session
+export MOCK_BW_STATUS=unlocked
+jq --arg pass 'wrong-ssh-passphrase' '.fields |= map(if .name=="Passphrase" then .value=$pass else . end)' "$MOCK_SSH_ITEM" >"$TEST_DIR/bad-ssh-item.json"
+export MOCK_SSH_ITEM="$TEST_DIR/bad-ssh-item.json"
+fails 'Could not decrypt or derive' bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$fixture/bootstrap/profile.json"
+export MOCK_SSH_ITEM="$TEST_DIR/ssh-item.json"
+
+# Optional GPG smoke exercises encrypt/decrypt/sign/verify with synthetic keys.
+succeeds bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --gpg-smoke --profile "$fixture/bootstrap/profile.json"
+
+# Interrupted setup after git-crypt unlock restores the locked authinfo header.
+printf '\0GITCRYPT\0fixture ciphertext\n' >"$fixture/common/authinfo/.authinfo"
+jq '.ssh.items[0].filename="conflict-partial-key"' "$fixture/bootstrap/profile.json" >"$TEST_DIR/partial-profile.json"
+printf 'foreign partial key\n' >"$DOTFILES_SSH_DIR/conflict-partial-key"
+chmod 600 "$DOTFILES_SSH_DIR/conflict-partial-key"
+fails 'Existing SSH key conflicts' bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$TEST_DIR/partial-profile.json"
+header="$(od -An -tx1 -N10 -- "$fixture/common/authinfo/.authinfo" 2>/dev/null | tr -d ' \n')"
+[[ "$header" == '00474954435259505400' ]] || fail 'partial run did not relock git-crypt authinfo'
+
 # Dotfiles-only does not touch the vault or keyring and logs only installer args.
 export BW_SESSION=
 unset BW_SESSION
@@ -346,6 +400,12 @@ grep -Fq -- '--dry-run --only nvim' "$MOCK_OMARCHY_LOG" || fail 'dotfiles-only d
 [[ ! -e "$MOCK_BW_LOG" ]] || fail 'dotfiles-only queried Bitwarden'
 [[ ! -e "$MOCK_GITCRYPT_LOG" ]] || fail 'dotfiles-only unlocked git-crypt'
 grep -Fq -- '--only nvim' "$MOCK_OMARCHY_LOG" || fail 'dotfiles-only omitted component selection'
+
+before="$(snapshot "$HOME")"
+succeeds bash "$fixture/macos/install.sh" --dry-run --only nvim
+[[ "$(snapshot "$HOME")" == "$before" ]] || fail 'macOS adapter dry-run changed fixture home'
+succeeds bash "$fixture/bootstrap.sh" --dry-run --platform nixos --nixos-host fixture-host
+[[ "$(snapshot "$HOME")" == "$before" ]] || fail 'NixOS dry-run changed fixture home'
 
 # Desktop agent mode writes a marked env/config block and public-only SSH key.
 export BW_SESSION=
