@@ -121,7 +121,7 @@ for _, name in ipairs({ "omarchy", "nixos", "macos", "linux" }) do
   vim.g.snacks_animate = true
   load_config("lua/config/options.lua")
   equal(platform.omarchy and 1 or 0, clipboard_calls)
-  equal(not platform.omarchy, vim.opt.relativenumber:get())
+  equal(true, vim.opt.relativenumber:get())
   equal(not platform.omarchy, vim.g.autoformat)
   equal(platform.omarchy, vim.g.snacks_animate)
 
