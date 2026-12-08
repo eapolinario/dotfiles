@@ -55,17 +55,19 @@ and the systemd user manager must use the same XDG environment; this installer
 does not change or import your session environment. Moving the config home does
 not automatically remove links from the previous destination.
 
-The selected agent components discover every `common/skills/*/SKILL.md` and link
-those skill directories individually. Adding a shared skill requires no
-Omarchy manifest update. Unrelated local skills, logs, session databases, and
+The selected Claude and Copilot components discover every
+`common/skills/*/SKILL.md` and link those directories into their per-agent
+skill directories. Pi uses the portable `~/.agents/skills` location instead of
+copying the same skills into `~/.pi/agent/skills`. Adding a shared skill requires
+no Omarchy manifest update. Unrelated local skills, logs, session databases, and
 other runtime state are left alone. Tracked settings files are backed up and
 replaced, not JSON-merged.
 
 Pi settings are shared through `common/pi/.pi/agent/settings.json` and linked at
-`~/.pi/agent/settings.json`. Shared Pi prompts, extensions, and discovered skills
-are installed by `--only pi`; credentials, sessions, and other runtime state stay
-local. Existing links to the former Omarchy settings override are backed up and
-migrated.
+`~/.pi/agent/settings.json`. Shared Pi prompts, extensions, and universal skills
+are installed by `--only pi`; credentials, sessions, and per-agent skill copies
+stay local or are migrated out. Existing links to the former Omarchy settings
+override are backed up and migrated.
 
 ## Herdr desktop app
 

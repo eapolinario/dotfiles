@@ -356,16 +356,70 @@ add_package() {
   done
 }
 
-add_agent() {
-  local component="$1" target="$2" parent="$3" package="$4" skill_file name
-  local ignore='(^|/)skills(/|$)'
-  [[ -z "${5:-}" ]] || ignore+="|$5"
-  add_package "$component" "$parent" "$package" "$target" "$ignore"
+add_shared_skill_links() {
+  local target="$1" component="$2" skill_file name
   [[ -d "$COMMON_DIR/skills" ]] || fail "Shared skill directory not found: $COMMON_DIR/skills."
   for skill_file in "$COMMON_DIR"/skills/*/SKILL.md; do
     [[ -f "$skill_file" ]] || continue
     name="$(basename "$(dirname "$skill_file")")"
-    plan_entry skill "$(dirname "$skill_file")" "$target/skills/$name" "$component" "skills/$name"
+    plan_entry skill "$(dirname "$skill_file")" "$target/$name" "$component" "skills/$name"
+  done
+}
+
+add_agent() {
+  local component="$1" target="$2" parent="$3" package="$4"
+  local ignore='(^|/)skills(/|$)'
+  [[ -z "${5:-}" ]] || ignore+="|$5"
+  add_package "$component" "$parent" "$package" "$target" "$ignore"
+  # Pi discovers Agent Skills through ~/.agents/skills; keep per-agent copies for
+  # Claude and Copilot, and avoid duplicating skills in ~/.pi/agent/skills.
+  if [[ "$component" != pi ]]; then
+    add_shared_skill_links "$target/skills" "$component"
+  fi
+}
+
+add_universal_skills() {
+  local target="$HOME/.agents/skills" skill_file name source
+  [[ -d "$COMMON_DIR/skills" ]] || fail "Shared skill directory not found: $COMMON_DIR/skills."
+  for skill_file in "$COMMON_DIR"/skills/*/SKILL.md; do
+    [[ -f "$skill_file" ]] || continue
+    source="$(dirname "$skill_file")"
+    name="$(basename "$source")"
+    if [[ -e "$target/$name" || -L "$target/$name" ]]; then
+      if [[ -f "$target/$name/SKILL.md" && -f "$source/SKILL.md" ]] &&
+        cmp -s -- "$target/$name/SKILL.md" "$source/SKILL.md"; then
+        continue
+      fi
+      continue
+    fi
+    plan_entry skill "$source" "$target/$name" shared "$name"
+  done
+}
+
+cleanup_pi_skill_copies() {
+  local skills_dir="$HOME/.pi/agent/skills" manifest entry resolved skill_file
+  [[ -d "$skills_dir" ]] || return 0
+  manifest="$skills_dir/.skillshare-manifest.json"
+  if [[ -f "$manifest" && ! -L "$manifest" ]]; then
+    plan_entry remove '' "$manifest" pi 'skills/.skillshare-manifest.json'
+  fi
+  for entry in "$skills_dir"/*; do
+    [[ -L "$entry" ]] || continue
+    resolved="$(realpath -m -- "$entry")"
+    if [[ "$resolved/" == "$COMMON_DIR/skills/"* ||
+      "$resolved/" == "$HOME/.config/skillshare/skills/"* ||
+      "$resolved/" == "/usr/share/omarchy/default/agents/skills/"* ||
+      "$resolved/" == "$HOME/.agents/skills/"* ]]; then
+      plan_entry remove '' "$entry" pi "skills/$(basename "$entry")"
+      continue
+    fi
+    for skill_file in "$COMMON_DIR"/skills/*/SKILL.md; do
+      [[ -f "$skill_file" ]] || continue
+      if [[ -f "$resolved/SKILL.md" ]] && cmp -s -- "$resolved/SKILL.md" "$skill_file"; then
+        plan_entry remove '' "$entry" pi "skills/$(basename "$entry")"
+        break
+      fi
+    done
   done
 }
 
@@ -412,7 +466,11 @@ build_plan() {
         ;;
       copilot) add_agent copilot "$HOME/.copilot" "$COMMON_DIR/copilot" .copilot ;;
       claude) add_agent claude "$HOME/.claude" "$COMMON_DIR/claude" .claude ;;
-      pi) add_agent pi "$HOME/.pi/agent" "$COMMON_DIR/pi/.pi" agent ;;
+      pi)
+        add_agent pi "$HOME/.pi/agent" "$COMMON_DIR/pi/.pi" agent
+        # Migrate legacy local and Skillshare copies out of Pi's per-agent directory.
+        cleanup_pi_skill_copies
+        ;;
       grasp)
         add_package grasp "$SCRIPT_DIR/systemd/.config/systemd" user "$config_home/systemd/user" \
           '^downloads-clean-at-login\.service$'
@@ -433,6 +491,9 @@ build_plan() {
         ;;
     esac
   done
+  if selected copilot || selected claude || selected pi; then
+    add_universal_skills
+  fi
 }
 
 preflight() {

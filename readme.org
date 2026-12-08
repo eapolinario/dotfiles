@@ -105,9 +105,10 @@ Shared configs used on both omarchy and macOS (and referenced from NixOS).
   =session-store.db=) and hand-made skill symlinks
 - =claude/= — Claude Code =settings.json=, hooks, and the same skill symlinks;
   also stowed with =--no-folding=
-- =pi/= — pi agent settings, prompts, and extensions. On Omarchy, selected
-  Claude, Copilot, and pi components discover all shared skills at installation
-  time rather than depending on the older tracked skill aliases
+- =pi/= — pi agent settings, prompts, and extensions. On Omarchy, Claude and
+  Copilot receive per-agent shared-skill links, while pi discovers the same
+  =common/skills= inventory through =~/.agents/skills= instead of duplicating
+  it under =~/.pi/agent/skills=
 
 * Installation
 

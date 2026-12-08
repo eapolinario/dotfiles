@@ -173,7 +173,7 @@ grep -q 'original Doom config' "$XDG_CONFIG_HOME"/doom.backup.*/config.el
 grep -q 'local Copilot state' "$HOME/.copilot/session-store.db"
 grep -q 'existing credentials fixture' "$HOME/.authinfo"
 [[ ! -L "$HOME/.authinfo" ]] || fail 'linked locked credentials'
-for agent_dir in "$HOME/.copilot" "$HOME/.claude" "$HOME/.pi/agent"; do
+for agent_dir in "$HOME/.copilot" "$HOME/.claude"; do
   [[ -d "$agent_dir/skills" && ! -L "$agent_dir/skills" ]] || fail 'folded agent state or skills directory'
   for skill_file in "$fixture"/common/skills/*/SKILL.md; do
     name="$(basename "$(dirname "$skill_file")")"
@@ -181,13 +181,21 @@ for agent_dir in "$HOME/.copilot" "$HOME/.claude" "$HOME/.pi/agent"; do
       fail "missing shared skill: $name"
   done
 done
-# Claude no longer enables the plugin; Pi uses the independently shared skill.
+[[ -d "$HOME/.agents/skills" && ! -L "$HOME/.agents/skills" ]] || fail 'folded universal skills directory'
+for skill_file in "$fixture"/common/skills/*/SKILL.md; do
+  name="$(basename "$(dirname "$skill_file")")"
+  [[ "$(realpath "$HOME/.agents/skills/$name")" == "$(dirname "$skill_file")" ]] ||
+    fail "missing universal shared skill: $name"
+  [[ ! -e "$HOME/.pi/agent/skills/$name" && ! -L "$HOME/.pi/agent/skills/$name" ]] ||
+    fail "Pi kept a per-agent copy of shared skill: $name"
+done
+# Claude no longer enables the plugin; Pi uses the portable universal skills directory.
 if grep -qi 'caveman' "$HOME/.claude/settings.json"; then
   fail 'Claude settings still reference Caveman'
 fi
 [[ ! -e "$HOME/.claude/hooks/caveman-statusline.sh" &&
   ! -L "$HOME/.claude/hooks/caveman-statusline.sh" ]] || fail 'installed the removed Caveman wrapper'
-[[ -r "$HOME/.pi/agent/skills/caveman/SKILL.md" ]] || fail 'Pi shared Caveman skill is missing'
+[[ -r "$HOME/.agents/skills/caveman/SKILL.md" ]] || fail 'Universal Caveman skill is missing'
 if grep -qF 'plugins/marketplaces/caveman' "$HOME/.pi/agent/prompts/caveman.md" \
   "$fixture/common/pi/.pi/agent/settings.json"; then
   fail 'Pi still depends on the removed Claude marketplace'
@@ -335,9 +343,12 @@ grep -q 'local manual Panopticon' "$XDG_CONFIG_HOME/herdr-app/mods/panopticon/ma
 mkdir -p "$fixture/common/skills/later-skill"
 printf '%s\n' '---' 'name: later-skill' 'description: Fixture' '---' >"$fixture/common/skills/later-skill/SKILL.md"
 succeeds --only copilot,claude,pi
-for agent_dir in "$HOME/.copilot" "$HOME/.claude" "$HOME/.pi/agent"; do
+for agent_dir in "$HOME/.copilot" "$HOME/.claude"; do
   [[ -L "$agent_dir/skills/later-skill" ]] || fail 'new shared skill was not discovered'
 done
+[[ -L "$HOME/.agents/skills/later-skill" ]] || fail 'new universal shared skill was not discovered'
+[[ ! -e "$HOME/.pi/agent/skills/later-skill" && ! -L "$HOME/.pi/agent/skills/later-skill" ]] ||
+  fail 'Pi kept a per-agent copy of a new shared skill'
 
 # Pi settings use the shared config without changing local state or shared sources.
 new_home pi-settings
@@ -379,18 +390,25 @@ succeeds --only pi
   fail 'former Omarchy Pi settings link was not migrated'
 [[ "$(snapshot "$fixture")" == "$source_before" ]] || fail 'Pi migration changed source'
 
-# Migrate same-content skills installed through Skillshare wrappers.
+# Remove legacy Pi skill copies and use the portable universal directory.
 new_home pi-skillshare
 mkdir -p "$HOME/.pi/agent/skills" "$TEST_DIR/skillshare/skills"
 cp -R "$fixture/common/skills/acquire-codebase-knowledge" "$TEST_DIR/skillshare/skills/"
 ln -s "$TEST_DIR/skillshare/skills/acquire-codebase-knowledge" \
   "$HOME/.pi/agent/skills/acquire-codebase-knowledge"
+printf '{}\n' >"$HOME/.pi/agent/skills/.skillshare-manifest.json"
 before="$(snapshot "$HOME")"
 succeeds --only pi --dry-run
 [[ "$(snapshot "$HOME")" == "$before" ]] || fail 'Skillshare migration dry-run changed HOME'
 succeeds --only pi
-[[ "$(realpath "$HOME/.pi/agent/skills/acquire-codebase-knowledge")" == "$fixture/common/skills/acquire-codebase-knowledge" ]] ||
-  fail 'Skillshare skill wrapper was not migrated'
+[[ ! -e "$HOME/.pi/agent/skills/acquire-codebase-knowledge" &&
+  ! -L "$HOME/.pi/agent/skills/acquire-codebase-knowledge" ]] ||
+  fail 'legacy Skillshare copy remained under Pi'
+[[ ! -e "$HOME/.pi/agent/skills/.skillshare-manifest.json" &&
+  ! -L "$HOME/.pi/agent/skills/.skillshare-manifest.json" ]] ||
+  fail 'legacy Pi Skillshare manifest remained'
+[[ "$(realpath "$HOME/.agents/skills/acquire-codebase-knowledge")" == "$fixture/common/skills/acquire-codebase-knowledge" ]] ||
+  fail 'shared skill was not installed in the universal skills directory'
 
 new_home pi-unrelated
 mkdir -p "$HOME/.pi/agent"
