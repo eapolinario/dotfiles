@@ -5,6 +5,7 @@
   "theme": "dark",
   "defaultThinkingLevel": "max",
   "tuiMode": "regular",
+  "defaultTools": ["+codemode"],
   "packages": [
     "npm:pi-subagents"
   ],
