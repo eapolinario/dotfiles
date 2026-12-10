@@ -12,9 +12,27 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      SHFMT_VERSION: v3.14.0
     steps:
       - name: Check out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4
+      - name: Install shfmt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/dotfiles-tools"
+          mkdir -p "$tools"
+          gh release download "$SHFMT_VERSION" --repo mvdan/sh \
+            --pattern "shfmt_${SHFMT_VERSION}_linux_amd64" --dir "$tools"
+          mv "$tools/shfmt_${SHFMT_VERSION}_linux_amd64" "$tools/shfmt"
+          chmod +x "$tools/shfmt"
+          printf '%s\n' "$tools" >> "$GITHUB_PATH"
+
+      - name: Run bootstrap fixtures
+        if: ${{ hashFiles('bootstrap/**') != '' || hashFiles('bootstrap.sh') != '' }}
+        run: make check-bootstrap
       - name: Run ShellCheck
         uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38  # 2.0.0
         with:

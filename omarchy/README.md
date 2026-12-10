@@ -4,6 +4,14 @@ These files target Omarchy 4's Lua-based Hyprland configuration. The installer
 links configuration; it does not install Omarchy, Doom, agent CLIs, fonts, or
 language servers. Run commands below from the repository root.
 
+## Fresh-machine bootstrap
+
+For a credential-aware clone-and-run flow, see
+[the bootstrap runbook](../docs/bootstrap.md). It performs read-only preflight,
+restores GPG/SSH credentials through the documented Bitwarden profile, unlocks
+git-crypt, and then reuses this installer. It never enables desktop components
+on a headless target or runs a NixOS first-install workflow.
+
 ## Preview and select components
 
 ```sh

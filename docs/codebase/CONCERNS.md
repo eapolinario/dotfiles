@@ -32,7 +32,7 @@ List the most important debt items only.
 |------|--------------------------------|----------|--------------------|-----|
 | Passwordless sudo for wheel users on NixOS hosts | N/A | `nixos/modules/common/default.nix` | SSH password auth is disabled and root SSH login is denied | Local privilege escalation still becomes easier for any compromised wheel account |
 | `nixos-anywhere` deploy disables strict host key checking | N/A | `nixos/deploy.sh` | Intended first-install convenience with SSH agent forwarding | Host authenticity is not verified during deploy |
-| macOS installer depends on a hardcoded GPG key ID | N/A | `macos/install.sh` | Explicit preflight check prevents proceeding without that key | Secret access policy is coupled to one configured key identifier |
+| macOS credential setup has no repo-specific GPG fallback | N/A | `bootstrap/profile.json`, `bootstrap.sh`, `macos/install.sh` | The bootstrap profile supplies the GPG/SSH fingerprint; macOS installer does not hard-code a secret key ID | Profile and vault item references must remain unambiguous and reviewed |
 
 ### 4) Performance and Scaling Concerns
 
