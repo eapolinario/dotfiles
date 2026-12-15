@@ -1,13 +1,15 @@
 {
   "collapseChangelog": true,
   "quietStartup": true,
-  "lastChangelogVersion": "1.9.0",
+  "lastChangelogVersion": "1.10.0",
   "defaultProvider": "github-copilot",
   "defaultModel": "mai-code-2-flash",
   "theme": "dark",
   "defaultThinkingLevel": "max",
   "tuiMode": "regular",
-  "defaultTools": ["+codemode"],
+  "defaultTools": [
+    "+codemode"
+  ],
   "packages": [
     "npm:pi-subagents"
   ],
