@@ -30,7 +30,7 @@
 
 - Credential sources: `common/authinfo/.authinfo`, local GPG keyring, Emacs `auth-source`, GitHub Actions secrets/vars for Cachix
 - Omarchy skips unavailable/locked authinfo with a warning and preserves existing credentials; `--require-secrets` makes this a preflight failure. Backups of replaced credentials stay in a private local directory.
-- Hardcoding checks: No decrypted secrets were found in the reviewed tracked files, but a specific GPG key ID (`5C9B334784343A49`) is hardcoded in `macos/install.sh`, and several API hostnames are hardcoded in `common/doom/config.el`
+- Hardcoding checks: No decrypted secrets were found in the reviewed tracked files. GPG/SSH public fingerprints are non-secret profile metadata, while private keys, passphrases, and `BW_SESSION` stay out of tracked files. Several API hostnames remain hardcoded in `common/doom/config.el`
 - Rotation or lifecycle notes: [TODO] No explicit credential rotation policy or secret lifecycle documentation was found
 
 ### 4) Reliability and Failure Behavior

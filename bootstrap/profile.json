@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "gpg": {
+    "item_id": "",
+    "item_ref": "",
+    "type": "secure-note",
+    "fingerprint": "4F93E36CDA658C98B93F6A085C9B334784343A49",
+    "authorized_fingerprints": [
+      "4BC805C2B706DEFEAEC87071458AF4B292D38B35",
+      "4F93E36CDA658C98B93F6A085C9B334784343A49"
+    ],
+    "fields": {
+      "private_key": "Private key",
+      "public_key": "Public key",
+      "passphrase": "Passphrase"
+    }
+  },
+  "ssh": {
+    "mode": "desktop",
+    "socket": "",
+    "items": [
+      {
+        "role": "github",
+        "item_id": "",
+        "item_ref": "",
+        "type": "auto",
+        "host": "github.com",
+        "user": "git",
+        "filename": "id_ed25519_github",
+        "expected_fingerprint": "SHA256:lcv8OBPC6hcjckFAv3ta1868FtsYgRl9lustmjgoWZ4",
+        "host_key_fingerprints": [
+          "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s",
+          "SHA256:p2QAMXNIC1TJYWeIOttrVc98/R1BUFWu3/LiyKgUfQM",
+          "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"
+        ],
+        "fields": {
+          "private_key": "Private key",
+          "public_key": "Public key",
+          "passphrase": "Passphrase"
+        }
+      }
+    ]
+  }
+}
