@@ -234,6 +234,9 @@ chmod 755 "$TEST_DIR/bin/make"
 cat >"$TEST_DIR/bin/ssh-keyscan" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ -n "${MOCK_KEYSCAN_LOG:-}" ]]; then
+  printf '%s\n' "$*" >>"$MOCK_KEYSCAN_LOG"
+fi
 read -r keytype keybody _ <"$MOCK_HOST_PUBLIC"
 printf 'github.com %s %s\n' "$keytype" "$keybody"
 SH
@@ -468,5 +471,63 @@ succeeds bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --ssh-
 rm -rf -- "$DOTFILES_SSH_DIR"
 export MOCK_SSH_FAIL=0
 fails 'SSH private key is missing' bash "$fixture/bootstrap.sh" --dotfiles-only --platform nixos --ssh-check --profile "$fixture/bootstrap/profile.json" --ssh-host github.com
+
+# Pre-existing ~/.ssh/known_hosts and ~/.ssh/config survive read-only modes and
+# mid-run rollback even when DOTFILES_SSH_DIR is unset.
+mkdir -p "$HOME/.ssh"
+chmod 700 "$HOME/.ssh"
+printf 'existing-known-host ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKey\n' >"$HOME/.ssh/known_hosts"
+chmod 600 "$HOME/.ssh/known_hosts"
+printf 'Host existing-box\n  User alice\n' >"$HOME/.ssh/config"
+chmod 600 "$HOME/.ssh/config"
+before_default_ssh="$(snapshot "$HOME/.ssh")"
+succeeds env -u DOTFILES_SSH_DIR bash "$fixture/bootstrap.sh" --help
+[[ "$(snapshot "$HOME/.ssh")" == "$before_default_ssh" ]] || fail '--help mutated ~/.ssh'
+succeeds env -u DOTFILES_SSH_DIR bash "$fixture/bootstrap.sh" --dry-run --platform nixos --profile "$fixture/bootstrap/profile.json"
+[[ "$(snapshot "$HOME/.ssh")" == "$before_default_ssh" ]] || fail '--dry-run mutated ~/.ssh'
+succeeds env -u DOTFILES_SSH_DIR bash "$fixture/bootstrap.sh" --doctor --platform nixos --profile "$fixture/bootstrap/profile.json"
+[[ "$(snapshot "$HOME/.ssh")" == "$before_default_ssh" ]] || fail '--doctor mutated ~/.ssh'
+
+# Failed GPG step (before SSH runs) must not touch pre-existing ~/.ssh/known_hosts.
+export BW_SESSION=fixture-session
+export MOCK_BW_STATUS=unlocked
+fails 'GPG primary fingerprint mismatch' env -u DOTFILES_SSH_DIR bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$GPG_WRONG_PROFILE"
+[[ "$(snapshot "$HOME/.ssh")" == "$before_default_ssh" ]] || fail 'failed GPG step mutated ~/.ssh'
+
+# Failed SSH step with DOTFILES_SSH_DIR unset rolls back cleanly without set -u crash.
+printf 'foreign default key\n' >"$HOME/.ssh/conflict-default-key"
+chmod 600 "$HOME/.ssh/conflict-default-key"
+jq '.ssh.items[0].filename="conflict-default-key"' "$fixture/bootstrap/profile.json" >"$TEST_DIR/conflict-default-profile.json"
+fails 'Existing SSH key conflicts' env -u DOTFILES_SSH_DIR bash "$fixture/bootstrap.sh" --credentials-only --platform nixos --profile "$TEST_DIR/conflict-default-profile.json"
+grep -Fq 'Host existing-box' "$HOME/.ssh/config" || fail 'rollback lost pre-existing ~/.ssh/config'
+grep -Fq 'existing-known-host' "$HOME/.ssh/known_hosts" || fail 'rollback lost pre-existing ~/.ssh/known_hosts'
+
+# --set-vault-ref stores UUIDs in item_id and keeps public profile permissions (0644).
+cp -- "$fixture/bootstrap/profile.json" "$TEST_DIR/profile-uuid-test.json"
+chmod 644 "$TEST_DIR/profile-uuid-test.json"
+succeeds bash "$fixture/bootstrap.sh" --profile "$TEST_DIR/profile-uuid-test.json" \
+  --set-vault-ref gpg=11111111-2222-3333-4444-555555555555 \
+  --set-vault-ref ssh.github=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
+jq -e '.gpg.item_id=="11111111-2222-3333-4444-555555555555" and .gpg.item_ref=="" and .ssh.items[0].item_id=="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" and .ssh.items[0].item_ref==""' "$TEST_DIR/profile-uuid-test.json" >/dev/null || fail 'UUID --set-vault-ref did not set item_id'
+[[ "$(stat -c '%a' "$TEST_DIR/profile-uuid-test.json")" == 644 ]] || fail 'public profile mode changed away from 644'
+
+# Default Omarchy --doctor invokes platform installer doctor; --credentials-only skips it.
+rm -f "$MOCK_OMARCHY_LOG"
+succeeds bash "$fixture/bootstrap.sh" --doctor --platform omarchy --profile "$fixture/bootstrap/profile.json"
+grep -Fxq -- '--doctor' "$MOCK_OMARCHY_LOG" || fail 'default Omarchy --doctor skipped platform installer doctor'
+rm -f "$MOCK_OMARCHY_LOG"
+succeeds bash "$fixture/bootstrap.sh" --doctor --credentials-only --platform omarchy --profile "$fixture/bootstrap/profile.json"
+[[ ! -e "$MOCK_OMARCHY_LOG" ]] || fail '--doctor --credentials-only ran platform installer doctor'
+
+# Omarchy desktop mode writes systemd environment.d drop-in and skips ssh-keyscan on verified reruns.
+export MOCK_KEYSCAN_LOG="$TEST_DIR/keyscan.log"
+rm -f "$MOCK_KEYSCAN_LOG"
+succeeds bash "$fixture/bootstrap.sh" --credentials-only --platform omarchy --ssh-mode desktop --profile "$TEST_DIR/desktop-profile.json"
+[[ -f "${XDG_CONFIG_HOME}/environment.d/60-bitwarden-ssh-agent.conf" ]] || fail 'Omarchy desktop mode missing systemd environment.d drop-in'
+grep -Fq "SSH_AUTH_SOCK=$TEST_DIR/agent.sock" "${XDG_CONFIG_HOME}/environment.d/60-bitwarden-ssh-agent.conf" || fail 'systemd environment.d drop-in missing expected SSH_AUTH_SOCK'
+[[ -s "$MOCK_KEYSCAN_LOG" ]] || fail 'initial desktop setup did not populate known_hosts'
+rm -f "$MOCK_KEYSCAN_LOG"
+succeeds bash "$fixture/bootstrap.sh" --credentials-only --platform omarchy --ssh-mode desktop --profile "$TEST_DIR/desktop-profile.json"
+[[ ! -e "$MOCK_KEYSCAN_LOG" ]] || fail 'rerun invoked ssh-keyscan despite verified key already in known_hosts'
 
 printf 'bootstrap fixtures: PASS\n'

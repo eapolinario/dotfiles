@@ -33,16 +33,19 @@ gpg_key_secret_was_present=false
 gpg_key_public_was_present=false
 gpg_key_homedir=
 gpg_key_fingerprint=
-gitcrypt_was_unlocked=false
+temp_gpg_homedir=
 gitcrypt_unlocked_by_bootstrap=false
+ssh_state_snapshotted=false
 ssh_config_was_present=false
 ssh_env_was_present=false
+ssh_systemd_env_was_present=false
 ssh_known_hosts_was_present=false
 ssh_shell_was_present=false
 ssh_shell_file=
 ssh_shell_snapshot=
 ssh_config_snapshot=
 ssh_env_snapshot=
+ssh_systemd_env_snapshot=
 ssh_known_hosts_snapshot=
 
 declare -a cleanup_paths=()
@@ -334,37 +337,64 @@ print_target() {
 is_authinfo_unlocked() {
   local source="$REPO_DIR/common/authinfo/.authinfo"
   local header
-  [[ -f "$source" && -r "$source" ]] || return 1
+  [[ -f "$source" && -r "$source" && -s "$source" ]] || return 1
   header="$(od -An -tx1 -N10 -- "$source" 2>/dev/null | tr -d ' \n')"
   [[ "$header" != '00474954435259505400' ]]
 }
 
+git_crypt_filter_intact() {
+  local attr clean_filter
+  if ! git -C "$REPO_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+    return 0
+  fi
+  attr="$(git -C "$REPO_DIR" check-attr filter -- common/authinfo/.authinfo 2>/dev/null || true)"
+  [[ "$attr" == *': filter: git-crypt' ]] || return 1
+  clean_filter="$(git -C "$REPO_DIR" config --get filter.git-crypt.clean 2>/dev/null || true)"
+  [[ -n "$clean_filter" ]]
+}
+
 restore_partial_ssh_state() {
-  local target snapshot
+  [[ "$ssh_state_snapshotted" == true ]] || return 0
+  local ssh_dir config_home target snapshot
+  ssh_dir="$(normalize_ssh_dir)"
+  config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+  [[ "$config_home" != /* ]] && config_home="$PWD/$config_home"
+  config_home="$(portable_normalize_path "$config_home")"
+
+  target="$ssh_dir/config"
   if [[ "$ssh_config_was_present" == true ]]; then
-    target="$DOTFILES_SSH_DIR/config"
     snapshot="$ssh_config_snapshot"
     if [[ -n "$snapshot" && -f "$snapshot" ]]; then
       mkdir -p -- "$(dirname "$target")"
       cp -- "$snapshot" "$target"
       chmod 600 -- "$target"
     fi
-  elif [[ -n "${DOTFILES_SSH_DIR:-}" ]]; then
-    target="$(normalize_ssh_dir)/config"
-    [[ ! -f "$target" ]] || rm -f -- "$target"
+  elif [[ -f "$target" ]]; then
+    rm -f -- "$target"
   fi
 
+  target="$config_home/dotfiles/ssh-agent.env"
   if [[ "$ssh_env_was_present" == true ]]; then
-    target="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/ssh-agent.env"
     snapshot="$ssh_env_snapshot"
     if [[ -n "$snapshot" && -f "$snapshot" ]]; then
       mkdir -p -- "$(dirname "$target")"
       cp -- "$snapshot" "$target"
       chmod 600 -- "$target"
     fi
-  elif [[ -n "${XDG_CONFIG_HOME:-}" ]]; then
-    target="${XDG_CONFIG_HOME}/dotfiles/ssh-agent.env"
-    [[ ! -f "$target" ]] || rm -f -- "$target"
+  elif [[ -f "$target" ]]; then
+    rm -f -- "$target"
+  fi
+
+  target="$config_home/environment.d/60-bitwarden-ssh-agent.conf"
+  if [[ "$ssh_systemd_env_was_present" == true ]]; then
+    snapshot="$ssh_systemd_env_snapshot"
+    if [[ -n "$snapshot" && -f "$snapshot" ]]; then
+      mkdir -p -- "$(dirname "$target")"
+      cp -- "$snapshot" "$target"
+      chmod 644 -- "$target"
+    fi
+  elif [[ -f "$target" ]]; then
+    rm -f -- "$target"
   fi
 
   if [[ "$ssh_shell_was_present" == true ]]; then
@@ -374,21 +404,19 @@ restore_partial_ssh_state() {
       cp -- "$snapshot" "$target"
       chmod 600 -- "$target"
     fi
-  elif [[ -n "$ssh_shell_file" ]]; then
-    target="$ssh_shell_file"
-    [[ ! -f "$target" ]] || rm -f -- "$target"
+  elif [[ -n "$ssh_shell_file" && -f "$ssh_shell_file" ]]; then
+    rm -f -- "$ssh_shell_file"
   fi
 
+  target="$ssh_dir/known_hosts"
   if [[ "$ssh_known_hosts_was_present" == true ]]; then
-    target="$(normalize_ssh_dir)/known_hosts"
     snapshot="$ssh_known_hosts_snapshot"
     if [[ -n "$snapshot" && -f "$snapshot" ]]; then
       cp -- "$snapshot" "$target"
       chmod 600 -- "$target"
     fi
-  else
-    target="$(normalize_ssh_dir)/known_hosts"
-    [[ ! -f "$target" ]] || rm -f -- "$target"
+  elif [[ -f "$target" ]]; then
+    rm -f -- "$target"
   fi
 }
 
@@ -396,6 +424,9 @@ cleanup_temp() {
   local path
   if [[ -n "$temporary_agent_pid" ]]; then
     kill "$temporary_agent_pid" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "$temp_gpg_homedir" && -d "$temp_gpg_homedir" ]] && command -v gpgconf >/dev/null 2>&1; then
+    gpgconf --homedir "$temp_gpg_homedir" --kill gpg-agent >/dev/null 2>&1 || true
   fi
   if [[ "$credential_setup_complete" != true && "$gpg_key_rollback" == true &&
     -n "$gpg_key_homedir" && -n "$gpg_key_fingerprint" && -x "$(command -v gpg 2>/dev/null || printf /bin/false)" ]]; then
@@ -516,25 +547,45 @@ run_doctor() {
     done
   fi
 
-  if is_authinfo_unlocked; then
-    printf '[OK] authinfo working copy is unlocked (contents not displayed)\n'
-  elif [[ -e "$REPO_DIR/common/authinfo/.authinfo" ]]; then
-    printf '[BLOCKED] authinfo is missing, unreadable, or still locked\n'
-    status=1
-  else
-    printf '[BLOCKED] authinfo file is missing\n'
-    status=1
+  if [[ "$dotfiles_only" != true ]]; then
+    if is_authinfo_unlocked; then
+      if git_crypt_filter_intact; then
+        printf '[OK] authinfo working copy is unlocked and git-crypt filters are intact (contents not displayed)\n'
+      else
+        printf '[BLOCKED] authinfo is unlocked but git-crypt filter attributes are missing\n'
+        status=1
+      fi
+    elif [[ -e "$REPO_DIR/common/authinfo/.authinfo" ]]; then
+      printf '[BLOCKED] authinfo is missing, unreadable, or still locked\n'
+      status=1
+    else
+      printf '[BLOCKED] authinfo file is missing\n'
+      status=1
+    fi
+
+    local doctor_ssh_mode doctor_profile_socket doctor_detected_socket
+    doctor_ssh_mode="${ssh_mode:-$(profile_public_value '.ssh.mode // "desktop"')}"
+    if [[ "$doctor_ssh_mode" == desktop ]]; then
+      doctor_profile_socket="$(profile_public_value '.ssh.socket // ""')"
+      if doctor_detected_socket="$(detect_desktop_ssh_socket "$doctor_profile_socket")"; then
+        printf '[OK] Bitwarden desktop SSH agent socket detected: %s\n' "$doctor_detected_socket"
+      else
+        printf '[MANUAL] Bitwarden desktop SSH agent socket not detected; open Bitwarden Desktop and enable Settings -> SSH Agent\n'
+      fi
+    fi
   fi
 
-  if [[ -n "$components" ]]; then
+  if [[ "$credentials_only" != true ]]; then
+    local -a doctor_args=(--doctor)
+    [[ -z "$components" ]] || doctor_args+=(--only "$components")
     case "$platform" in
       omarchy)
-        if ! bash "$REPO_DIR/omarchy/install.sh" --doctor --only "$components"; then
+        if ! bash "$REPO_DIR/omarchy/install.sh" "${doctor_args[@]}"; then
           status=1
         fi
         ;;
       macos)
-        if ! bash "$REPO_DIR/macos/install.sh" --doctor --only "$components"; then
+        if ! bash "$REPO_DIR/macos/install.sh" "${doctor_args[@]}"; then
           status=1
         fi
         ;;
@@ -556,31 +607,31 @@ print_readonly_plan() {
     jq -r '.ssh.items[]? | "[PLAN] SSH role=\(.role // "unset") host=\(.host // "unset") type=\(.type // "auto") expected=\(.expected_fingerprint // "")"' "$profile" 2>/dev/null || true
   fi
 
-  case "$platform" in
-    omarchy)
-      printf '[PLAN] Omarchy installer would receive --dry-run\n'
-      if [[ "$credentials_only" != true ]]; then
+  if [[ "$credentials_only" == true ]]; then
+    printf '[PLAN] Skipping dotfiles installer (--credentials-only)\n'
+  else
+    case "$platform" in
+      omarchy)
+        printf '[PLAN] Omarchy installer would receive --dry-run\n'
         args=(--dry-run)
         [[ -z "$components" ]] || args+=(--only "$components")
         bash "$REPO_DIR/omarchy/install.sh" "${args[@]}"
-      fi
-      ;;
-    macos)
-      printf '[PLAN] macOS installer would receive --dry-run\n'
-      if [[ "$credentials_only" != true ]]; then
+        ;;
+      macos)
+        printf '[PLAN] macOS installer would receive --dry-run\n'
         args=(--dry-run)
         [[ -z "$components" ]] || args+=(--only "$components")
         bash "$REPO_DIR/macos/install.sh" "${args[@]}"
-      fi
-      ;;
-    nixos)
-      if [[ "$apply_nixos" == true ]]; then
-        printf '[PLAN] No NixOS switch; explicit confirmation is required in apply mode\n'
-      else
-        printf '[PLAN] NixOS prepare/check would run: cd %s/nixos && make check\n' "$REPO_DIR"
-      fi
-      ;;
-  esac
+        ;;
+      nixos)
+        if [[ "$apply_nixos" == true ]]; then
+          printf '[PLAN] No NixOS switch; explicit confirmation is required in apply mode\n'
+        else
+          printf '[PLAN] NixOS prepare/check would run: cd %s/nixos && make check\n' "$REPO_DIR"
+        fi
+        ;;
+    esac
+  fi
 
   if [[ "$ssh_check" == true ]]; then
     printf '[PLAN] SSH network check is opt-in and would be skipped in read-only mode\n'
@@ -624,7 +675,7 @@ list_vault_items() {
 }
 
 set_vault_profile_refs() {
-  local assignment key ref role temp
+  local assignment key ref role temp is_uuid
   [[ -n "${vault_ref_assignments[*]}" ]] || fail 'No Vault references were supplied'
   temp="$(mktemp "${profile}.tmp.XXXXXXXX")"
   cleanup_paths+=("$temp")
@@ -635,18 +686,36 @@ set_vault_profile_refs() {
     key="${assignment%%=*}"
     ref="${assignment#*=}"
     [[ -n "$key" && -n "$ref" ]] || fail 'Vault reference key and value must be non-empty'
+    is_uuid=false
+    if [[ "$ref" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+      is_uuid=true
+    fi
     if [[ "$key" == gpg ]]; then
-      jq --arg ref "$ref" '.gpg.item_id="" | .gpg.item_ref=$ref' "$temp" >"$temp.next"
+      if [[ "$is_uuid" == true ]]; then
+        jq --arg id "$ref" '.gpg.item_id=$id | .gpg.item_ref=""' "$temp" >"$temp.next"
+      else
+        jq --arg ref "$ref" '.gpg.item_id="" | .gpg.item_ref=$ref' "$temp" >"$temp.next"
+      fi
     elif [[ "$key" == ssh.* ]]; then
       role="${key#ssh.}"
       [[ -n "$role" ]] || fail 'SSH Vault reference role is missing'
-      jq --arg role "$role" --arg ref "$ref" '
-        if ([.ssh.items[]? | select(.role == $role)] | length) == 1
-        then (.ssh.items[] | select(.role == $role)).item_id="" |
-             (.ssh.items[] | select(.role == $role)).item_ref=$ref
-        else empty
-        end
-      ' "$temp" >"$temp.next"
+      if [[ "$is_uuid" == true ]]; then
+        jq --arg role "$role" --arg id "$ref" '
+          if ([.ssh.items[]? | select(.role == $role)] | length) == 1
+          then (.ssh.items[] | select(.role == $role)).item_id=$id |
+               (.ssh.items[] | select(.role == $role)).item_ref=""
+          else empty
+          end
+        ' "$temp" >"$temp.next"
+      else
+        jq --arg role "$role" --arg ref "$ref" '
+          if ([.ssh.items[]? | select(.role == $role)] | length) == 1
+          then (.ssh.items[] | select(.role == $role)).item_id="" |
+               (.ssh.items[] | select(.role == $role)).item_ref=$ref
+          else empty
+          end
+        ' "$temp" >"$temp.next"
+      fi
       if ! jq -e --arg role "$role" '[.ssh.items[]? | select(.role == $role)] | length == 1' "$temp.next" >/dev/null 2>&1; then
         rm -f -- "$temp.next"
         fail "Unknown SSH profile role: $role"
@@ -658,7 +727,7 @@ set_vault_profile_refs() {
     mv -- "$temp.next" "$temp"
   done
 
-  chmod 600 -- "$temp"
+  chmod 644 -- "$temp"
   mv -- "$temp" "$profile"
   printf '[OK] Updated public Vault item references in %s\n' "$profile"
 }
@@ -790,16 +859,20 @@ normalize_gnupg_home() {
 }
 
 snapshot_partial_ssh_state() {
-  local ssh_dir config_file env_file known_hosts_file config_home shell_name
+  local ssh_dir config_file env_file systemd_env_file known_hosts_file config_home shell_name
+  ssh_state_snapshotted=true
   ssh_dir="$(normalize_ssh_dir)"
   config_file="$ssh_dir/config"
   config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
   [[ "$config_home" != /* ]] && config_home="$PWD/$config_home"
-  env_file="$(portable_normalize_path "$config_home/dotfiles/ssh-agent.env")"
+  config_home="$(portable_normalize_path "$config_home")"
+  env_file="$config_home/dotfiles/ssh-agent.env"
+  systemd_env_file="$config_home/environment.d/60-bitwarden-ssh-agent.conf"
   known_hosts_file="$ssh_dir/known_hosts"
 
   ssh_config_snapshot="$credential_temp/ssh-config.original"
   ssh_env_snapshot="$credential_temp/ssh-env.original"
+  ssh_systemd_env_snapshot="$credential_temp/ssh-systemd-env.original"
   ssh_known_hosts_snapshot="$credential_temp/ssh-known-hosts.original"
   ssh_shell_snapshot="$credential_temp/ssh-shell.original"
   shell_name="$(basename "${SHELL:-}")"
@@ -821,6 +894,11 @@ snapshot_partial_ssh_state() {
     ssh_env_was_present=true
     cp -- "$env_file" "$ssh_env_snapshot"
     chmod 600 -- "$ssh_env_snapshot"
+  fi
+  if [[ -f "$systemd_env_file" ]]; then
+    ssh_systemd_env_was_present=true
+    cp -- "$systemd_env_file" "$ssh_systemd_env_snapshot"
+    chmod 600 -- "$ssh_systemd_env_snapshot"
   fi
   if [[ -f "$known_hosts_file" ]]; then
     ssh_known_hosts_was_present=true
@@ -897,6 +975,7 @@ setup_gpg() {
     fail 'GPG key fingerprint is not an authorized git-crypt recipient in this checkout'
 
   temp_gnupg="$credential_temp/gnupg"
+  temp_gpg_homedir="$temp_gnupg"
   mkdir -p -- "$temp_gnupg"
   chmod 700 -- "$temp_gnupg"
   if ! gpg --batch --homedir "$temp_gnupg" --import "$public_file" >/dev/null 2>&1; then
@@ -975,14 +1054,25 @@ setup_gpg() {
     fi
   fi
 
-  if is_authinfo_unlocked; then
-    gitcrypt_was_unlocked=true
-  fi
-  if ! (cd "$REPO_DIR" && git-crypt unlock) >/dev/null 2>&1; then
-    fail 'git-crypt unlock failed; the restored key does not authorize this repository'
-  fi
-  is_authinfo_unlocked || fail 'git-crypt unlock completed but common/authinfo/.authinfo is still unreadable or locked'
-  if [[ "$gitcrypt_was_unlocked" != true ]]; then
+  if is_authinfo_unlocked && git_crypt_filter_intact; then
+    :
+  else
+    local gpg_tty_path=''
+    if [[ -t 0 ]]; then
+      gpg_tty_path="$(tty 2>/dev/null || true)"
+    fi
+    if ! (
+      cd "$REPO_DIR"
+      if [[ -n "$gpg_tty_path" ]]; then
+        GPG_TTY="$gpg_tty_path" git-crypt unlock
+      else
+        git-crypt unlock
+      fi
+    ); then
+      fail 'git-crypt unlock failed; verify gpg-agent/pinentry and that the restored key authorizes this repository'
+    fi
+    is_authinfo_unlocked || fail 'git-crypt unlock completed but common/authinfo/.authinfo is still unreadable or locked'
+    git_crypt_filter_intact || fail 'git-crypt unlock succeeded but git-crypt filter attributes are missing for common/authinfo/.authinfo'
     gitcrypt_unlocked_by_bootstrap=true
   fi
   printf '[OK] GPG key and git-crypt authinfo verified without displaying credentials\n'
@@ -1061,15 +1151,33 @@ normalize_ssh_dir() {
 
 verify_trusted_host_key() {
   local host="$1" ssh_dir="$2" item_index="$3" keyscan_file known_hosts_file line actual_fingerprint
-  local count index fingerprint matched=false
+  local count index fingerprint matched=false existing_hosts_file
 
-  require_cmd ssh-keyscan
   require_cmd ssh-keygen
   count="$(jq -r ".ssh.items[$item_index].host_key_fingerprints | length" "$profile")"
   [[ "$count" -gt 0 ]] || fail "SSH profile item $host has no trusted host_key_fingerprints"
 
-  keyscan_file="$credential_temp/host-$item_index.keyscan"
   known_hosts_file="$ssh_dir/known_hosts"
+  if [[ -f "$known_hosts_file" && ! -L "$known_hosts_file" ]]; then
+    existing_hosts_file="$credential_temp/host-$item_index.existing"
+    if ssh-keygen -F "$host" -f "$known_hosts_file" >"$existing_hosts_file" 2>/dev/null && [[ -s "$existing_hosts_file" ]]; then
+      while IFS= read -r line; do
+        [[ -n "$line" && "$line" != '#'* ]] || continue
+        printf '%s\n' "$line" >"$credential_temp/host-$item_index-one.pub"
+        actual_fingerprint="$(ssh-keygen -E sha256 -lf "$credential_temp/host-$item_index-one.pub" 2>/dev/null | awk 'NF >= 2 {print $2; exit}')"
+        [[ -n "$actual_fingerprint" ]] || continue
+        for ((index = 0; index < count; index++)); do
+          fingerprint="$(jq -r ".ssh.items[$item_index].host_key_fingerprints[$index]" "$profile")"
+          if [[ "$actual_fingerprint" == "$fingerprint" ]]; then
+            return 0
+          fi
+        done
+      done <"$existing_hosts_file"
+    fi
+  fi
+
+  require_cmd ssh-keyscan
+  keyscan_file="$credential_temp/host-$item_index.keyscan"
   mkdir -p -- "$ssh_dir"
   chmod 700 -- "$ssh_dir"
   if ! ssh-keyscan -T 10 -t rsa,ecdsa,ed25519 "$host" >"$keyscan_file" 2>/dev/null; then
@@ -1148,6 +1256,8 @@ detect_desktop_ssh_socket() {
     "${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/bitwarden-ssh-agent.sock}" \
     "${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/Bitwarden SSH Agent.socket}" \
     "$HOME/.bitwarden-ssh-agent.sock" \
+    "$HOME/.var/app/com.bitwarden.desktop/data/.bitwarden-ssh-agent.sock" \
+    "$HOME/snap/bitwarden/current/.bitwarden-ssh-agent.sock" \
     "$HOME/Library/Containers/com.bitwarden.desktop/Data/.bitwarden-ssh-agent.sock"; do
     [[ -n "$candidate" ]] || continue
     if [[ -S "$candidate" || -e "$candidate" ]]; then
@@ -1156,6 +1266,27 @@ detect_desktop_ssh_socket() {
     fi
   done
   return 1
+}
+
+ensure_managed_systemd_env_file() {
+  local env_file="$1" socket="$2" dir temp
+  dir="$(dirname "$env_file")"
+  mkdir -p -- "$dir"
+
+  if [[ -e "$env_file" || -L "$env_file" ]]; then
+    [[ -f "$env_file" && ! -L "$env_file" ]] || fail "Refusing to replace unrelated systemd environment.d file: $env_file"
+  fi
+
+  temp="$(mktemp "$dir/.60-bitwarden-ssh-agent.XXXXXXXX")"
+  cleanup_paths+=("$temp")
+  printf '# Managed by dotfiles bootstrap.sh (Bitwarden desktop SSH agent)\nSSH_AUTH_SOCK=%s\n' "$socket" >"$temp"
+  chmod 644 -- "$temp"
+  if [[ -f "$env_file" ]] && cmp -s -- "$env_file" "$temp"; then
+    rm -f -- "$temp"
+  else
+    mv -- "$temp" "$env_file"
+    chmod 644 -- "$env_file"
+  fi
 }
 
 ensure_managed_env_file() {
@@ -1481,10 +1612,14 @@ setup_ssh() {
   if [[ "$config_home" != /* ]]; then
     config_home="$PWD/$config_home"
   fi
-  env_file="$(portable_normalize_path "$config_home/dotfiles/ssh-agent.env")"
+  config_home="$(portable_normalize_path "$config_home")"
+  env_file="$config_home/dotfiles/ssh-agent.env"
   if [[ "$effective_mode" == desktop ]]; then
     ensure_managed_env_file "$env_file" "$desktop_socket"
     ensure_managed_shell_source "$env_file"
+    if [[ "$platform" == omarchy ]]; then
+      ensure_managed_systemd_env_file "$config_home/environment.d/60-bitwarden-ssh-agent.conf" "$desktop_socket"
+    fi
   fi
 
   if [[ "$effective_mode" == desktop ]]; then
