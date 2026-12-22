@@ -535,4 +535,29 @@ for component in ghostty herdr-app; do
 done
 [[ ! -e "$HOME" && ! -e "$SYSTEMCTL_MARKER" ]] || fail 'doctor mutated the environment'
 
+# Locked authinfo must report clearly on stdout during --doctor.
+if ! PATH="$TEST_DIR/doctor-bin:/usr/bin:/bin" /usr/bin/bash "$installer" --only authinfo --doctor >"$TEST_DIR/doctor-authinfo.out" 2>"$TEST_DIR/doctor-authinfo.err"; then
+  fail 'doctor without --require-secrets failed on locked authinfo'
+fi
+grep -Fq '[MISSING] Unlocked authinfo is unavailable' "$TEST_DIR/doctor-authinfo.out" ||
+  fail 'doctor did not print locked authinfo status on stdout'
+
+# Dry-run must still print the full plan when stow is not yet installed, while apply fails.
+new_home dry-run-no-stow
+mkdir -p "$TEST_DIR/no-stow-bin"
+for cmd in bash basename cmp dirname find realpath sort uname; do
+  ln -s "$(command -v "$cmd")" "$TEST_DIR/no-stow-bin/$cmd"
+done
+if ! PATH="$TEST_DIR/no-stow-bin" /usr/bin/bash "$installer" --only ghostty --dry-run >"$TEST_DIR/no-stow.log" 2>&1; then
+  sed -n '1,80p' "$TEST_DIR/no-stow.log" >&2
+  fail 'dry-run failed when stow was missing'
+fi
+grep -Fq 'Missing dependency: stow' "$TEST_DIR/no-stow.log" || fail 'dry-run did not warn about missing stow'
+grep -Fq 'Dry run complete' "$TEST_DIR/no-stow.log" || fail 'dry-run did not complete plan without stow'
+[[ ! -e "$HOME" ]] || fail 'dry-run without stow mutated HOME'
+if PATH="$TEST_DIR/no-stow-bin" /usr/bin/bash "$installer" --only ghostty >"$TEST_DIR/no-stow-apply.log" 2>&1; then
+  fail 'apply unexpectedly succeeded without stow'
+fi
+grep -Fq 'Missing dependency: stow' "$TEST_DIR/no-stow-apply.log" || fail 'apply missing stow error'
+
 printf 'Omarchy installer tests passed\n'

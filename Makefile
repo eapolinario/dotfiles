@@ -15,8 +15,9 @@ OMARCHY_SHELL_TESTS := $(wildcard omarchy/tests/*.sh)
 OMARCHY_LUA_TESTS := $(wildcard omarchy/tests/*.lua)
 OMARCHY_ELISP_TESTS := $(wildcard omarchy/tests/*.el)
 OMARCHY_SHELL_FILES := omarchy/install.sh $(wildcard omarchy/hypr/.config/hypr/scripts/*.sh omarchy/scripts/*.sh omarchy/tests/fixtures/*.sh) $(OMARCHY_SHELL_TESTS)
+BOOTSTRAP_SHELL_FILES := bootstrap.sh bootstrap/tests/bootstrap.sh macos/install.sh
 
-.PHONY: gitleaks install-omarchy install-macos gitleaks-baseline-regen brewfile-update help check-omarchy lint-omarchy test-omarchy
+.PHONY: gitleaks install-omarchy install-macos gitleaks-baseline-regen brewfile-update help check-omarchy lint-omarchy test-omarchy check-bootstrap lint-bootstrap test-bootstrap
 # Scan the repository for new secrets. Fails (non-zero exit status) if any leak
 # that is *not* in $(BASELINE) is detected.
 gitleaks:
@@ -48,11 +49,22 @@ install-macos:
 brewfile-update:
 	brew bundle dump --file ./macos/Brewfile --force
 
+lint-bootstrap:
+	@set -e; for file in $(BOOTSTRAP_SHELL_FILES); do bash -n "$$file"; done
+	shellcheck -S warning $(BOOTSTRAP_SHELL_FILES)
+	"$(SHFMT)" -i 2 -ci -d $(BOOTSTRAP_SHELL_FILES)
+
+test-bootstrap:
+	bash bootstrap/tests/bootstrap.sh
+
+check-bootstrap: lint-bootstrap test-bootstrap
+
 help:
 	@echo "Available targets:"
 	@echo "  gitleaks   – Run gitleaks with baseline $(BASELINE)"
 	@echo "  install-omarchy  – Install dotfiles on Arch Linux / omarchy"
 	@echo "  check-omarchy    – Lint and run isolated Linux/shared-config regressions"
+	@echo "  check-bootstrap  – Lint bootstrap and run synthetic credential fixtures"
 	@echo "  test-omarchy     – Run isolated Bash, Lua, and Emacs regression suites"
 	@echo "  install-macos  – Install dotfiles on macOS"
 	@echo "  brewfile-update – Update Brewfile from current Homebrew state"

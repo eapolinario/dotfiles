@@ -205,8 +205,11 @@ run_doctor() {
       authinfo)
         if authinfo_available; then
           printf '[OK] Unlocked authinfo is available (contents not displayed).\n'
-        elif [[ "$require_secrets" == true ]]; then
-          doctor_status=1
+        else
+          printf '[MISSING] Unlocked authinfo is unavailable (locked or missing); unlock with git-crypt before installing.\n'
+          if [[ "$require_secrets" == true ]]; then
+            doctor_status=1
+          fi
         fi
         ;;
       hypr)
@@ -844,7 +847,13 @@ main() {
     run_doctor
     return
   fi
-  require_cmd stow
+  if [[ "$dry_run" == true ]]; then
+    if ! command -v stow >/dev/null 2>&1; then
+      warn 'Missing dependency: stow; install it before applying.'
+    fi
+  else
+    require_cmd stow
+  fi
   build_plan
   preflight
   print_plan

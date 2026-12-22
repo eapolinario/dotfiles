@@ -7,6 +7,7 @@ From the repository root:
 ```sh
 make check-omarchy   # syntax, ShellCheck, shfmt, unit definitions, regression suites
 make test-omarchy    # standalone Bash, headless Neovim Lua, and Emacs ERT suites
+make check-bootstrap # syntax, ShellCheck, shfmt, synthetic vault/GPG/SSH fixtures
 make gitleaks        # raw committed history across all refs; textconv disabled
 ```
 
@@ -24,6 +25,7 @@ do not replace a macOS bootstrap or NixOS host evaluation.
 |------|-------|
 | `omarchy/tests/install.sh` | Full-install dry-run snapshots, custom XDG paths, components, shared-skill discovery, local state, locked/unlocked fixture credentials, service opt-ins, private cleanup rules, canonical path guards, legacy directory folding, file rollback, diagnostics |
 | `omarchy/tests/nvim-install.sh` | Seeded Omarchy support, legacy file links, generated theme/lock exclusions, directory conflicts, backups, repeated installation |
+| `bootstrap/tests/bootstrap.sh` | Read-only/doctor zero-mutation checks, Bitwarden locked/unlocked mock, synthetic GPG/SSH keys, item type/fingerprint/conflict failures, desktop/local SSH modes and idempotent reruns |
 | `omarchy/tests/gitleaks-history.sh` | Both history targets bypass decrypted textconv output; real Git fixture with a mock scanner, no credentials or Gitleaks dependency |
 | `omarchy/tests/nvim-config.lua` | Omarchy, NixOS, macOS and generic Linux branches; picker ownership, directory searches, extras and blame settings |
 | Workspace suites in `omarchy/tests/` | Window-set swapping, invalid/cancelled input, dispatch errors and XDG-aware binding paths without a real desktop session |
@@ -50,7 +52,10 @@ regenerates the repository's real baseline.
 
 Neovim runs with `--headless -u NONE -i NONE`: normal configuration and plugin
 bootstrap are not loaded. ERT runs in batch mode without personal init files.
-Do not replace these fixtures with a live installer invocation in CI.
+Bootstrap fixtures use disposable GPG/SSH keys and mocked `bw`, `gpg`,
+`git-crypt`, and SSH commands under temporary homes. They never use the real
+vault session or personal keyring. Do not replace these fixtures with a live
+installer invocation in CI.
 
 ## Limitations
 

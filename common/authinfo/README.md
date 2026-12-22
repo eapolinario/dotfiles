@@ -4,6 +4,11 @@ This directory contains the `.authinfo` file, which is encrypted using [git-cryp
 
 ## Decrypting the .authinfo file
 
+A fresh machine can use the repository's credential-aware bootstrap. Start with
+`../../bootstrap.sh --dry-run` and follow `../../docs/bootstrap.md`; it validates
+a non-secret Bitwarden profile, restores the GPG key, and unlocks git-crypt.
+Never paste private key data or passphrases into chat or shell arguments.
+
 The `.authinfo` file is encrypted to protect sensitive credentials. To decrypt it, you need:
 
 1. **git-crypt** installed on your system
