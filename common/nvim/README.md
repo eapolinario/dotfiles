@@ -12,7 +12,7 @@ directory (`$OMARCHY_PATH`, defaulting to `~/.local/share/omarchy`). Merely havi
 
 | Platform | Tooling | Appearance and editor options |
 |----------|---------|-------------------------------|
-| Omarchy | Mason/default LazyVim management | Omarchy theme, transparency and remote clipboard; autoformat and relative numbers remain off |
+| Omarchy | Mason/default LazyVim management | Omarchy theme, transparency and remote clipboard; relative numbers enabled, autoformat off |
 | NixOS | Nix-provided servers, `nixd` and `nixfmt`; no Mason-managed Delve | Nordic; Snacks animations off |
 | macOS | Homebrew `gopls`, Mason for other servers; Nix servers disabled | Nordic; Snacks animations off |
 | Other Linux | Mason/default LazyVim management | Nordic; Snacks animations off |

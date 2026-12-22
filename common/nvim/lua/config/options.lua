@@ -5,7 +5,7 @@
 if require("config.platform").omarchy then
   -- Keep Omarchy's clipboard integration and editor defaults.
   require("config.remote_clipboard").setup()
-  vim.opt.relativenumber = false
+  vim.opt.relativenumber = true
   vim.g.autoformat = false
 else
   -- Omarchy disables scrolling separately; elsewhere disable all Snacks animations.

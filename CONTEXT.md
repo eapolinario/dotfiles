@@ -13,9 +13,10 @@ A self-contained agent prompt package at `common/skills/<name>/`, marked by a
 _Avoid_: plugin, prompt, capability.
 
 **Shared skill**:
-Same as **Skill** in this repo. Omarchy exposes every shared skill to each
-selected agent CLI at installation time. Other platforms have their own
-materialization paths; placing a skill here alone does not install it everywhere.
+Same as **Skill** in this repo. On Omarchy, Claude and Copilot get per-agent
+links, while Pi uses the portable `~/.agents/skills` location and does not keep
+copies under `~/.pi/agent/skills`. Other platforms have their own materialization
+paths; placing a skill here alone does not install it everywhere.
 _Avoid_: common skill.
 
 **Agent CLI**:

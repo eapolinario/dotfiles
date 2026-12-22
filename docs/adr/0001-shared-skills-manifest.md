@@ -14,11 +14,15 @@ NixOS manifest or cross-platform drift check is operational.
 
 `common/skills/<name>/SKILL.md` is the source of truth for a shared skill.
 At installation time, `omarchy/install.sh` discovers these files and links
-their containing directories into each selected agent's skill directory:
+their containing directories into selected agent skill locations:
 
 - Copilot: `~/.copilot/skills`
 - Claude: `~/.claude/skills`
-- pi: `~/.pi/agent/skills`
+- Pi: `~/.agents/skills` (the portable Agent Skills location)
+
+Pi is intentionally not given duplicate copies under `~/.pi/agent/skills`.
+Existing Skillshare and legacy Pi skill copies are removed when `--only pi` or
+a full agent installation is run, while unrelated local Pi skills remain alone.
 
 The agent configuration/state directories stay real directories. Unrelated
 local skills and runtime files are preserved; foreign conflicting links fail
@@ -27,8 +31,9 @@ existing platform consumers but are not Omarchy's inventory.
 
 Adding a skill on Omarchy requires creating its `SKILL.md`, then rerunning the
 selected agent installation. A directory without that file is not a skill.
-`omarchy/tests/install.sh` exercises discovery across all three agents,
-including a skill added after the first installation. Omarchy CI runs it.
+`omarchy/tests/install.sh` exercises per-agent Copilot/Claude discovery,
+portable Pi discovery, legacy Pi copy cleanup, and adding a skill after the
+first installation. Omarchy CI runs it.
 
 ## Deferred platform design
 

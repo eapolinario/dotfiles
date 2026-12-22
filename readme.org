@@ -27,7 +27,7 @@ first and these files override them afterwards.
 - =ghostty/= — terminal config; colors follow the active Omarchy theme
 - =herdr-app/= — desktop workspace manager keys and preferences; installed by default,
   with generated UI files and runtime state left local. Panopticon is downloaded by
-  the installer at the pinned =v0.6.0= release, not Stowed as source
+  the installer at the pinned =v0.7.0= release, not Stowed as source
 - =hypr/= — Hyprland Lua overrides: =bindings.lua=, =input.lua=, =looknfeel.lua=, scripts
 - Neovim uses =common/nvim/=, stowed as individual files with =--no-folding=.
   Omarchy's generated theme, local lockfile, transparency and clipboard support
@@ -105,9 +105,10 @@ Shared configs used on both omarchy and macOS (and referenced from NixOS).
   =session-store.db=) and hand-made skill symlinks
 - =claude/= — Claude Code =settings.json=, hooks, and the same skill symlinks;
   also stowed with =--no-folding=
-- =pi/= — pi agent settings, prompts, and extensions. On Omarchy, selected
-  Claude, Copilot, and pi components discover all shared skills at installation
-  time rather than depending on the older tracked skill aliases
+- =pi/= — pi agent settings, prompts, and extensions. On Omarchy, Claude and
+  Copilot receive per-agent shared-skill links, while pi discovers the same
+  =common/skills= inventory through =~/.agents/skills= instead of duplicating
+  it under =~/.pi/agent/skills=
 
 * Installation
 
