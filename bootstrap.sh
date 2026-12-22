@@ -465,89 +465,223 @@ trap 'cleanup_temp' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+append_unique_item() {
+  local target_var="$1" value="$2" existing
+  local -a items=()
+  eval "items=(\"\${${target_var}[@]}\")"
+  for existing in "${items[@]}"; do
+    [[ "$existing" != "$value" ]] || return 0
+  done
+  eval "${target_var}+=(\"\$value\")"
+}
+
+bitwarden_desktop_present() {
+  case "$platform" in
+    macos)
+      [[ -d /Applications/Bitwarden.app || -d "$HOME/Applications/Bitwarden.app" ]] ||
+        command -v bitwarden >/dev/null 2>&1 ||
+        command -v bitwarden-desktop >/dev/null 2>&1
+      ;;
+    omarchy | nixos)
+      command -v bitwarden-desktop >/dev/null 2>&1 ||
+        command -v bitwarden >/dev/null 2>&1 ||
+        [[ -d "$HOME/.var/app/com.bitwarden.desktop" ]]
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+build_resume_command() {
+  local cmd="./bootstrap.sh --platform $platform"
+  [[ -z "$components" ]] || cmd+=" --components $components"
+  [[ "$credentials_only" != true ]] || cmd+=" --credentials-only"
+  [[ "$dotfiles_only" != true ]] || cmd+=" --dotfiles-only"
+  [[ -z "$ssh_mode" ]] || cmd+=" --ssh-mode $ssh_mode"
+  [[ "$profile" == "$DEFAULT_PROFILE" ]] || cmd+=" --profile $profile"
+  [[ -z "$nixos_host" ]] || cmd+=" --nixos-host $nixos_host"
+  if [[ "$apply_nixos" == true && "$confirm_nixos" == true ]]; then
+    cmd+=' --apply-nixos --confirm-nixos'
+  fi
+  printf '%s\n' "$cmd"
+}
+
 run_doctor() {
   local status=0 tool count ssh_profile_index ssh_profile_role ssh_profile_item_id ssh_profile_item_ref
+  local doctor_ssh_mode='' doctor_profile_socket='' doctor_detected_socket=''
+  local need_vault_refs=false need_desktop_agent=false missing_brew=false missing_bw_cask=false
+  local -a missing_omarchy_pkgs=() missing_macos_formulae=() missing_nixos_pkgs=()
+  local step_num=1
+
   print_target
 
+  printf '\n--- Minimal Bootstrap Prerequisites (%s) ---\n' "$platform"
   for tool in git bash; do
     if command -v "$tool" >/dev/null 2>&1; then
       printf '[OK] %s: %s\n' "$tool" "$(command -v "$tool")"
     else
       printf '[MISSING] %s\n' "$tool"
       status=1
+      case "$platform" in
+        omarchy) append_unique_item missing_omarchy_pkgs "$tool" ;;
+        macos) append_unique_item missing_macos_formulae "$tool" ;;
+        nixos) append_unique_item missing_nixos_pkgs "nixpkgs#$tool" ;;
+      esac
     fi
   done
+
+  if [[ "$dotfiles_only" != true ]]; then
+    doctor_ssh_mode="${ssh_mode:-$(profile_public_value '.ssh.mode // "desktop"')}"
+  fi
 
   case "$platform" in
     omarchy)
       for tool in stow jq bw gpg git-crypt ssh ssh-keygen; do
+        if [[ "$dotfiles_only" == true && "$tool" != stow ]]; then
+          continue
+        fi
+        if [[ "$credentials_only" == true && "$tool" == stow ]]; then
+          continue
+        fi
         if command -v "$tool" >/dev/null 2>&1; then
           printf '[OK] omarchy dependency %s: %s\n' "$tool" "$(command -v "$tool")"
         else
           printf '[MISSING] omarchy dependency %s\n' "$tool"
           status=1
+          case "$tool" in
+            stow) append_unique_item missing_omarchy_pkgs stow ;;
+            jq) append_unique_item missing_omarchy_pkgs jq ;;
+            bw) append_unique_item missing_omarchy_pkgs bitwarden-cli ;;
+            gpg)
+              append_unique_item missing_omarchy_pkgs gnupg
+              append_unique_item missing_omarchy_pkgs pinentry
+              ;;
+            git-crypt) append_unique_item missing_omarchy_pkgs git-crypt ;;
+            ssh | ssh-keygen) append_unique_item missing_omarchy_pkgs openssh ;;
+          esac
         fi
       done
+      if [[ "$dotfiles_only" != true && "$doctor_ssh_mode" == desktop ]]; then
+        if bitwarden_desktop_present; then
+          printf '[OK] omarchy dependency bitwarden-desktop\n'
+        else
+          printf '[MISSING] omarchy dependency bitwarden-desktop\n'
+          append_unique_item missing_omarchy_pkgs bitwarden
+          status=1
+        fi
+      fi
       ;;
     macos)
-      for tool in stow jq brew bw gpg git-crypt ssh ssh-keygen; do
+      for tool in brew stow jq bw gpg git-crypt ssh ssh-keygen; do
+        if [[ "$dotfiles_only" == true && "$tool" != brew && "$tool" != stow ]]; then
+          continue
+        fi
+        if [[ "$credentials_only" == true && "$tool" == stow ]]; then
+          continue
+        fi
         if command -v "$tool" >/dev/null 2>&1; then
           printf '[OK] macOS dependency %s: %s\n' "$tool" "$(command -v "$tool")"
         else
           printf '[MISSING] macOS dependency %s\n' "$tool"
           status=1
+          case "$tool" in
+            brew) missing_brew=true ;;
+            stow) append_unique_item missing_macos_formulae stow ;;
+            jq) append_unique_item missing_macos_formulae jq ;;
+            bw) append_unique_item missing_macos_formulae bitwarden-cli ;;
+            gpg)
+              append_unique_item missing_macos_formulae gnupg
+              append_unique_item missing_macos_formulae pinentry-mac
+              ;;
+            git-crypt) append_unique_item missing_macos_formulae git-crypt ;;
+            ssh | ssh-keygen) append_unique_item missing_macos_formulae openssh ;;
+          esac
         fi
       done
+      if [[ "$dotfiles_only" != true && "$doctor_ssh_mode" == desktop ]]; then
+        if bitwarden_desktop_present; then
+          printf '[OK] macOS dependency bitwarden-desktop\n'
+        else
+          printf '[MISSING] macOS dependency bitwarden-desktop\n'
+          missing_bw_cask=true
+          status=1
+        fi
+      fi
       ;;
     nixos)
       for tool in nix make jq bw gpg git-crypt ssh ssh-keygen; do
+        if [[ "$dotfiles_only" == true && "$tool" != nix && "$tool" != make ]]; then
+          continue
+        fi
+        if [[ "$credentials_only" == true && ("$tool" == nix || "$tool" == make) ]]; then
+          continue
+        fi
         if command -v "$tool" >/dev/null 2>&1; then
           printf '[OK] NixOS dependency %s: %s\n' "$tool" "$(command -v "$tool")"
         else
           printf '[MISSING] NixOS dependency %s\n' "$tool"
           status=1
+          case "$tool" in
+            make) append_unique_item missing_nixos_pkgs 'nixpkgs#gnumake' ;;
+            jq) append_unique_item missing_nixos_pkgs 'nixpkgs#jq' ;;
+            bw) append_unique_item missing_nixos_pkgs 'nixpkgs#bitwarden-cli' ;;
+            gpg) append_unique_item missing_nixos_pkgs 'nixpkgs#gnupg' ;;
+            git-crypt) append_unique_item missing_nixos_pkgs 'nixpkgs#git-crypt' ;;
+            ssh | ssh-keygen) append_unique_item missing_nixos_pkgs 'nixpkgs#openssh' ;;
+          esac
         fi
       done
+      if [[ "$dotfiles_only" != true && "$doctor_ssh_mode" == desktop ]]; then
+        if bitwarden_desktop_present; then
+          printf '[OK] NixOS dependency bitwarden-desktop\n'
+        else
+          printf '[MISSING] NixOS dependency bitwarden-desktop\n'
+          append_unique_item missing_nixos_pkgs 'nixpkgs#bitwarden-desktop'
+          status=1
+        fi
+      fi
       ;;
   esac
 
-  if [[ -r "$profile" ]]; then
-    printf '[OK] profile readable: %s\n' "$profile"
-    if command -v jq >/dev/null 2>&1; then
-      if validate_profile_shape >/dev/null 2>&1; then
-        printf '[INFO] GPG fingerprint: %s\n' "$(profile_public_value '.gpg.fingerprint // ""')"
-        printf '[INFO] SSH profile items: %s\n' "$(profile_public_value '.ssh.items | length')"
+  if [[ "$dotfiles_only" != true ]]; then
+    printf '\n--- Credential Profile, Vault & SSH Agent ---\n'
+    if [[ -r "$profile" ]]; then
+      printf '[OK] profile readable: %s\n' "$profile"
+      if command -v jq >/dev/null 2>&1; then
+        if validate_profile_shape >/dev/null 2>&1; then
+          printf '[INFO] GPG fingerprint: %s\n' "$(profile_public_value '.gpg.fingerprint // ""')"
+          printf '[INFO] SSH profile items: %s\n' "$(profile_public_value '.ssh.items | length')"
+        else
+          printf '[BLOCKED] invalid credential profile shape\n'
+          status=1
+        fi
       else
-        printf '[BLOCKED] invalid credential profile shape\n'
+        printf '[MISSING] jq (required to resolve the profile)\n'
         status=1
       fi
     else
-      printf '[MISSING] jq (required to resolve the profile)\n'
+      printf '[BLOCKED] profile is missing or unreadable: %s\n' "$profile"
       status=1
     fi
-  else
-    printf '[BLOCKED] profile is missing or unreadable: %s\n' "$profile"
-    status=1
-  fi
 
-  if [[ -r "$profile" ]]; then
-    if [[ -z "$(jq -r '.gpg.item_id // ""' "$profile" 2>/dev/null)" && -z "$(jq -r '.gpg.item_ref // ""' "$profile" 2>/dev/null)" ]]; then
-      printf '[BLOCKED] GPG profile item_id/item_ref is not configured\n'
-      status=1
-    fi
-    count="$(jq -r '.ssh.items | length' "$profile" 2>/dev/null || printf 0)"
-    for ((ssh_profile_index = 0; ssh_profile_index < count; ssh_profile_index++)); do
-      ssh_profile_role="$(jq -r ".ssh.items[$ssh_profile_index].role // \"\"" "$profile")"
-      ssh_profile_item_id="$(jq -r ".ssh.items[$ssh_profile_index].item_id // \"\"" "$profile")"
-      ssh_profile_item_ref="$(jq -r ".ssh.items[$ssh_profile_index].item_ref // \"\"" "$profile")"
-      if [[ -z "$ssh_profile_item_id" && -z "$ssh_profile_item_ref" ]]; then
-        printf '[BLOCKED] SSH profile item_id/item_ref is not configured for role=%s\n' "$ssh_profile_role"
+    if [[ -r "$profile" ]] && command -v jq >/dev/null 2>&1; then
+      if [[ -z "$(jq -r '.gpg.item_id // ""' "$profile" 2>/dev/null)" && -z "$(jq -r '.gpg.item_ref // ""' "$profile" 2>/dev/null)" ]]; then
+        printf '[BLOCKED] GPG profile item_id/item_ref is not configured\n'
+        need_vault_refs=true
         status=1
       fi
-    done
-  fi
+      count="$(jq -r '.ssh.items | length' "$profile" 2>/dev/null || printf 0)"
+      for ((ssh_profile_index = 0; ssh_profile_index < count; ssh_profile_index++)); do
+        ssh_profile_role="$(jq -r ".ssh.items[$ssh_profile_index].role // \"\"" "$profile")"
+        ssh_profile_item_id="$(jq -r ".ssh.items[$ssh_profile_index].item_id // \"\"" "$profile")"
+        ssh_profile_item_ref="$(jq -r ".ssh.items[$ssh_profile_index].item_ref // \"\"" "$profile")"
+        if [[ -z "$ssh_profile_item_id" && -z "$ssh_profile_item_ref" ]]; then
+          printf '[BLOCKED] SSH profile item_id/item_ref is not configured for role=%s\n' "$ssh_profile_role"
+          need_vault_refs=true
+          status=1
+        fi
+      done
+    fi
 
-  if [[ "$dotfiles_only" != true ]]; then
     if is_authinfo_unlocked; then
       if git_crypt_filter_intact; then
         printf '[OK] authinfo working copy is unlocked and git-crypt filters are intact (contents not displayed)\n'
@@ -563,14 +697,13 @@ run_doctor() {
       status=1
     fi
 
-    local doctor_ssh_mode doctor_profile_socket doctor_detected_socket
-    doctor_ssh_mode="${ssh_mode:-$(profile_public_value '.ssh.mode // "desktop"')}"
     if [[ "$doctor_ssh_mode" == desktop ]]; then
       doctor_profile_socket="$(profile_public_value '.ssh.socket // ""')"
       if doctor_detected_socket="$(detect_desktop_ssh_socket "$doctor_profile_socket")"; then
         printf '[OK] Bitwarden desktop SSH agent socket detected: %s\n' "$doctor_detected_socket"
       else
         printf '[MANUAL] Bitwarden desktop SSH agent socket not detected; open Bitwarden Desktop and enable Settings -> SSH Agent\n'
+        need_desktop_agent=true
       fi
     fi
   fi
@@ -580,11 +713,13 @@ run_doctor() {
     [[ -z "$components" ]] || doctor_args+=(--only "$components")
     case "$platform" in
       omarchy)
+        printf '\n--- Selected Dotfile Component Runtimes (optional unless selected; use --components to scope) ---\n'
         if ! bash "$REPO_DIR/omarchy/install.sh" "${doctor_args[@]}"; then
           status=1
         fi
         ;;
       macos)
+        printf '\n--- Selected Dotfile Component Runtimes (optional unless selected; use --components to scope) ---\n'
         if ! bash "$REPO_DIR/macos/install.sh" "${doctor_args[@]}"; then
           status=1
         fi
@@ -592,6 +727,53 @@ run_doctor() {
     esac
   fi
 
+  printf '\n--- Next Steps & Resume ---\n'
+  if [[ "$platform" == omarchy && "${#missing_omarchy_pkgs[@]}" -gt 0 ]]; then
+    printf '%d. Install missing minimal bootstrap packages (administrator approval):\n' "$step_num"
+    printf '     sudo pacman -S --needed'
+    printf ' %s' "${missing_omarchy_pkgs[@]}"
+    printf '\n'
+    step_num=$((step_num + 1))
+  elif [[ "$platform" == macos ]]; then
+    if [[ "$missing_brew" == true ]]; then
+      printf '%d. Install Homebrew from https://brew.sh/ (see docs/bootstrap.md)\n' "$step_num"
+      step_num=$((step_num + 1))
+    fi
+    if [[ "${#missing_macos_formulae[@]}" -gt 0 || "$missing_bw_cask" == true ]]; then
+      printf '%d. Install missing minimal bootstrap packages:\n' "$step_num"
+      if [[ "${#missing_macos_formulae[@]}" -gt 0 ]]; then
+        printf '     brew install'
+        printf ' %s' "${missing_macos_formulae[@]}"
+        printf '\n'
+      fi
+      if [[ "$missing_bw_cask" == true ]]; then
+        printf '     brew install --cask bitwarden\n'
+      fi
+      step_num=$((step_num + 1))
+    fi
+  elif [[ "$platform" == nixos && "${#missing_nixos_pkgs[@]}" -gt 0 ]]; then
+    printf '%d. Enter an ephemeral shell for missing bootstrap CLI tools (persistent packages belong in nixos/home/eduardo/default.nix):\n' "$step_num"
+    printf '     nix shell'
+    printf ' %s' "${missing_nixos_pkgs[@]}"
+    printf '\n'
+    step_num=$((step_num + 1))
+  fi
+
+  if [[ "$need_desktop_agent" == true ]]; then
+    printf '%d. Open Bitwarden Desktop, sign in (with MFA), and enable Settings -> SSH Agent.\n' "$step_num"
+    step_num=$((step_num + 1))
+  fi
+
+  if [[ "$need_vault_refs" == true ]]; then
+    printf '%d. Populate non-secret Vault item references (UUIDs recommended):\n' "$step_num"
+    printf '     ./bootstrap.sh --list-vault-items\n'
+    printf '     ./bootstrap.sh --set-vault-ref gpg=<GPG-ITEM-UUID> --set-vault-ref ssh.github=<SSH-ITEM-UUID>\n'
+    step_num=$((step_num + 1))
+  fi
+
+  printf '%d. Resume bootstrap:\n' "$step_num"
+  printf '     %s\n' "$(build_resume_command)"
+  printf '[INFO] Full per-platform matrix: %s/docs/bootstrap.md\n' "$REPO_DIR"
   printf '[INFO] Vault session is not queried or changed by --doctor\n'
   printf '[INFO] Network SSH checks are opt-in; rerun with --ssh-check only after host-key trust is established\n'
   return "$status"

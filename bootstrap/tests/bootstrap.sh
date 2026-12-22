@@ -530,4 +530,23 @@ rm -f "$MOCK_KEYSCAN_LOG"
 succeeds bash "$fixture/bootstrap.sh" --credentials-only --platform omarchy --ssh-mode desktop --profile "$TEST_DIR/desktop-profile.json"
 [[ ! -e "$MOCK_KEYSCAN_LOG" ]] || fail 'rerun invoked ssh-keyscan despite verified key already in known_hosts'
 
+# --doctor computes exact minimal per-platform install commands for missing deps only.
+mkdir -p "$TEST_DIR/minimal-bin"
+for cmd in awk bash basename cat dirname git gpg jq od sed ssh ssh-keygen tr uname; do
+  ln -sf "$(command -v "$cmd")" "$TEST_DIR/minimal-bin/$cmd"
+done
+# Stock Omarchy missing stow, bw, git-crypt, bitwarden-desktop.
+fails 'sudo pacman -S --needed stow bitwarden-cli git-crypt bitwarden' \
+  env PATH="$TEST_DIR/minimal-bin" bash "$fixture/bootstrap.sh" --doctor --platform omarchy --ssh-mode desktop --profile "$TEST_DIR/desktop-profile.json"
+grep -Fq './bootstrap.sh --platform omarchy --ssh-mode desktop' "$TEST_DIR/run.log" || fail 'Omarchy doctor omitted resume command'
+
+# macOS missing brew, stow, bw, git-crypt, bitwarden-desktop.
+fails 'brew install stow bitwarden-cli git-crypt' \
+  env PATH="$TEST_DIR/minimal-bin" bash "$fixture/bootstrap.sh" --doctor --platform macos --ssh-mode desktop --profile "$TEST_DIR/desktop-profile.json"
+grep -Fq 'brew install --cask bitwarden' "$TEST_DIR/run.log" || fail 'macOS doctor omitted Bitwarden cask install command'
+
+# NixOS missing nix, make, bw, git-crypt, bitwarden-desktop.
+fails 'nix shell nixpkgs#gnumake nixpkgs#bitwarden-cli nixpkgs#git-crypt nixpkgs#bitwarden-desktop' \
+  env PATH="$TEST_DIR/minimal-bin" bash "$fixture/bootstrap.sh" --doctor --platform nixos --ssh-mode desktop --profile "$TEST_DIR/desktop-profile.json"
+
 printf 'bootstrap fixtures: PASS\n'
