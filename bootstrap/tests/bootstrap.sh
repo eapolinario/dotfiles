@@ -536,8 +536,9 @@ for cmd in awk bash basename cat dirname git gpg jq od sed ssh ssh-keygen tr una
   ln -sf "$(command -v "$cmd")" "$TEST_DIR/minimal-bin/$cmd"
 done
 # Stock Omarchy missing stow, bw, git-crypt, bitwarden-desktop.
-fails 'sudo pacman -S --needed stow bitwarden-cli git-crypt bitwarden' \
+fails 'sudo pacman -S --needed stow git-crypt bitwarden' \
   env PATH="$TEST_DIR/minimal-bin" bash "$fixture/bootstrap.sh" --doctor --platform omarchy --ssh-mode desktop --profile "$TEST_DIR/desktop-profile.json"
+grep -Fq 'yay -S --needed bitwarden-cli-bin' "$TEST_DIR/run.log" || fail 'Omarchy doctor omitted bitwarden-cli-bin AUR command'
 grep -Fq './bootstrap.sh --platform omarchy --ssh-mode desktop' "$TEST_DIR/run.log" || fail 'Omarchy doctor omitted resume command'
 
 # macOS missing brew, stow, bw, git-crypt, bitwarden-desktop.

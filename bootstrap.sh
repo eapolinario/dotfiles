@@ -509,7 +509,7 @@ run_doctor() {
   local status=0 tool count ssh_profile_index ssh_profile_role ssh_profile_item_id ssh_profile_item_ref
   local doctor_ssh_mode='' doctor_profile_socket='' doctor_detected_socket=''
   local need_vault_refs=false need_desktop_agent=false missing_brew=false missing_bw_cask=false
-  local -a missing_omarchy_pkgs=() missing_macos_formulae=() missing_nixos_pkgs=()
+  local -a missing_omarchy_pkgs=() missing_omarchy_aur_pkgs=() missing_macos_formulae=() missing_nixos_pkgs=()
   local step_num=1
 
   print_target
@@ -550,7 +550,7 @@ run_doctor() {
           case "$tool" in
             stow) append_unique_item missing_omarchy_pkgs stow ;;
             jq) append_unique_item missing_omarchy_pkgs jq ;;
-            bw) append_unique_item missing_omarchy_pkgs bitwarden-cli ;;
+            bw) append_unique_item missing_omarchy_aur_pkgs bitwarden-cli-bin ;;
             gpg)
               append_unique_item missing_omarchy_pkgs gnupg
               append_unique_item missing_omarchy_pkgs pinentry
@@ -728,11 +728,18 @@ run_doctor() {
   fi
 
   printf '\n--- Next Steps & Resume ---\n'
-  if [[ "$platform" == omarchy && "${#missing_omarchy_pkgs[@]}" -gt 0 ]]; then
+  if [[ "$platform" == omarchy && ("${#missing_omarchy_pkgs[@]}" -gt 0 || "${#missing_omarchy_aur_pkgs[@]}" -gt 0) ]]; then
     printf '%d. Install missing minimal bootstrap packages (administrator approval):\n' "$step_num"
-    printf '     sudo pacman -S --needed'
-    printf ' %s' "${missing_omarchy_pkgs[@]}"
-    printf '\n'
+    if [[ "${#missing_omarchy_pkgs[@]}" -gt 0 ]]; then
+      printf '     sudo pacman -S --needed'
+      printf ' %s' "${missing_omarchy_pkgs[@]}"
+      printf '\n'
+    fi
+    if [[ "${#missing_omarchy_aur_pkgs[@]}" -gt 0 ]]; then
+      printf '     yay -S --needed'
+      printf ' %s' "${missing_omarchy_aur_pkgs[@]}"
+      printf '  # avoids extra/bitwarden-cli nodejs-lts-jod conflict on Omarchy (or use official bw binary from https://bitwarden.com/download/)\n'
+    fi
     step_num=$((step_num + 1))
   elif [[ "$platform" == macos ]]; then
     if [[ "$missing_brew" == true ]]; then

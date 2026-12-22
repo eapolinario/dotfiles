@@ -147,11 +147,15 @@ on Omarchy. Install only the minimal credential + linking prerequisites using
 your platform's native mechanism, then resume `./bootstrap.sh`:
 
 - **Omarchy (Arch Linux)** — stock Omarchy 4.6 already ships `git`, `bash`, `jq`,
-  `gnupg`, `pinentry`, and `openssh`; install the remaining minimal set from
-  official Arch `extra`:
+  `gnupg`, `pinentry`, and `openssh`; install the remaining minimal set using
+  Arch `extra` plus `bitwarden-cli-bin` (avoiding `extra/bitwarden-cli`, whose
+  `nodejs-lts-jod` dependency conflicts with Omarchy's `nodejs`):
   ```sh
-  sudo pacman -S --needed stow git-crypt bitwarden bitwarden-cli
+  sudo pacman -S --needed stow git-crypt bitwarden
+  yay -S --needed bitwarden-cli-bin
   ```
+  *(Alternatively, download the official standalone `bw` Linux binary from
+  https://bitwarden.com/download/ and place it on `PATH`.)*
 - **macOS (Homebrew)** — install minimal CLI tools + Bitwarden Desktop app:
   ```sh
   brew install stow jq gnupg pinentry-mac git-crypt bitwarden-cli
@@ -182,7 +186,7 @@ package is named differently, and verify before continuing.
 | Network access | Required baseline | Platform DNS/firewall | Configure DNS/TLS access to GitHub and Bitwarden | Target; no checkout required | System network configuration | Administrator for network/firewall changes | `git ls-remote https://github.com/eapolinario/dotfiles.git HEAD` | `git clone https://github.com/eapolinario/dotfiles.git` |
 | GNU Stow | Omarchy/macOS dotfiles | Omarchy: `stow`; macOS: Homebrew `stow` | Omarchy: `sudo pacman -S --needed stow`; macOS: `brew install stow` | Target; repo root for apply | `/usr/bin/stow` or Homebrew prefix | Administrator/package manager approval | `stow --version && ./bootstrap.sh --dry-run --platform <name>` | `./bootstrap.sh --platform <name> --dotfiles-only` |
 | jq | Required for profile/vault JSON | Omarchy: `jq`; macOS: Homebrew `jq`; NixOS: `jq` package | Omarchy: `sudo pacman -S --needed jq`; macOS: `brew install jq`; NixOS: `nix shell nixpkgs#jq` | Target; repo root | System/Nix store and PATH | Package install approval | `jq --version && jq -e . bootstrap/profile.json >/dev/null` | `./bootstrap.sh --doctor --platform <name>` |
-| Bitwarden CLI `bw` | Credentials | Omarchy: Arch `extra/bitwarden-cli` (or official release); macOS: Homebrew `bitwarden-cli`; NixOS: `pkgs.bitwarden-cli` | Omarchy: `sudo pacman -S --needed bitwarden-cli`; macOS: `brew install bitwarden-cli`; NixOS: `nix shell nixpkgs#bitwarden-cli` (already in `nixos/home/eduardo/default.nix`) | Target; repo root for apply | `bw` binary on PATH | Package/desktop install approval | `bw --version && bw status` (status only; do not print session) | `./bootstrap.sh --platform <name> --credentials-only` |
+| Bitwarden CLI `bw` | Credentials | Omarchy: AUR `bitwarden-cli-bin` or official standalone release (avoid `extra/bitwarden-cli`, which conflicts with Omarchy's `nodejs` via `nodejs-lts-jod`); macOS: Homebrew `bitwarden-cli`; NixOS: `pkgs.bitwarden-cli` | Omarchy: `yay -S --needed bitwarden-cli-bin` (or official Linux `bw` zip from https://bitwarden.com/download/); macOS: `brew install bitwarden-cli`; NixOS: `nix shell nixpkgs#bitwarden-cli` (already in `nixos/home/eduardo/default.nix`) | Target; repo root for apply | `bw` binary on PATH | Package/desktop install approval | `bw --version && bw status` (status only; do not print session) | `./bootstrap.sh --platform <name> --credentials-only` |
 | Bitwarden desktop app/SSH agent | Recommended for SSH | Omarchy: Arch `extra/bitwarden`; macOS: Homebrew cask `bitwarden`; NixOS: `pkgs.bitwarden-desktop` | Omarchy: `sudo pacman -S --needed bitwarden`; macOS: `brew install --cask bitwarden`; NixOS: `pkgs.bitwarden-desktop` in NixOS/home config; then enable SSH agent in Settings | Target graphical desktop; no Nix store or repo secret is used | Desktop app data plus selected SSH-agent socket (`~/.bitwarden-ssh-agent.sock`) | GUI owner approval plus desktop authorization | `ls -la ~/.bitwarden-ssh-agent.sock` (or `BITWARDEN_SSH_AGENT_SOCKET`) after enabling SSH Agent | `./bootstrap.sh --ssh-mode desktop --platform <name> --credentials-only` |
 | GnuPG + pinentry | Required GPG | Omarchy: `gnupg`; macOS: `brew install gnupg`; NixOS: `gnupg` home package | `sudo pacman -S gnupg pinentry`; macOS: `brew install gnupg pinentry-mac`; NixOS: package plus `gnupg` home package | Target; repo root | `GNUPGHOME` (`$HOME/.gnupg` by default), gpg-agent/pinentry | Package install approval; keyring remains user-owned | `gpg --version && gpg --list-secret-keys --with-colons` (no key contents) | `./bootstrap.sh --gpg-smoke --platform <name> --credentials-only` |
 | git-crypt | Required repo secrets | Omarchy: `git-crypt`; macOS: `brew install git-crypt`; NixOS: `git-crypt` home package | Omarchy: `sudo pacman -S git-crypt`; macOS: `brew install git-crypt`; NixOS: already in home packages | Target; checkout root | Fixed `.git-crypt/` key plus working-copy authinfo; GPG keyring is separate | Package install approval; no sudo for unlock | `cd <checkout> && git-crypt status` and verify the authinfo fixed header is not `GITCRYPT` | `./bootstrap.sh --platform <name> --credentials-only` |
