@@ -238,6 +238,8 @@ if [[ -n "${MOCK_KEYSCAN_LOG:-}" ]]; then
   printf '%s\n' "$*" >>"$MOCK_KEYSCAN_LOG"
 fi
 read -r keytype keybody _ <"$MOCK_HOST_PUBLIC"
+# OpenSSH 10 emits comment banners on stdout alongside host keys.
+printf '# github.com:22 SSH-2.0-fixture\n'
 printf 'github.com %s %s\n' "$keytype" "$keybody"
 SH
 chmod 755 "$TEST_DIR/bin/ssh-keyscan"
@@ -306,7 +308,12 @@ cp -- "$fixture/bootstrap/profile.json" "$TEST_DIR/profile-before-ref.json"
 succeeds bash "$fixture/bootstrap.sh" --dry-run --set-vault-ref gpg=Fixture-GPG --set-vault-ref ssh.github=Fixture-GitHub
 [[ "$(snapshot "$fixture/bootstrap/profile.json")" == "$profile_before" ]] || fail 'dry-run vault-ref update changed profile'
 succeeds bash "$fixture/bootstrap.sh" --set-vault-ref gpg=Fixture-GPG --set-vault-ref ssh.github=Fixture-GitHub
-jq -e '.gpg.item_ref=="Fixture-GPG" and .ssh.items[0].item_ref=="Fixture-GitHub"' "$fixture/bootstrap/profile.json" >/dev/null || fail 'Vault ref update did not update profile'
+local_ref_profile="${XDG_CONFIG_HOME}/dotfiles/bootstrap-profile.json"
+[[ -f "$local_ref_profile" ]] || fail 'default --set-vault-ref did not write untracked XDG profile'
+[[ "$(snapshot "$fixture/bootstrap/profile.json")" == "$profile_before" ]] || fail 'default --set-vault-ref dirtied tracked bootstrap/profile.json'
+jq -e '.gpg.item_ref=="Fixture-GPG" and .ssh.items[0].item_ref=="Fixture-GitHub"' "$local_ref_profile" >/dev/null || fail 'Vault ref update did not update local profile'
+rm -f -- "$local_ref_profile"
+fails '40-char GPG fingerprint' bash "$fixture/bootstrap.sh" --set-vault-ref gpg=4BC805C2B706DEFEAEC87071458AF4B292D38B35
 cp -- "$TEST_DIR/profile-before-ref.json" "$fixture/bootstrap/profile.json"
 export BW_SESSION=
 unset BW_SESSION

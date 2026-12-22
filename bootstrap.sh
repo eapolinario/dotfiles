@@ -9,6 +9,7 @@ readonly DEFAULT_PROFILE="$SCRIPT_DIR/bootstrap/profile.json"
 
 platform=auto
 profile="$DEFAULT_PROFILE"
+profile_explicit=false
 components=
 ssh_mode=
 dry_run=false
@@ -108,9 +109,13 @@ parse_args() {
       --profile)
         (($# >= 2)) && [[ -n "$2" && "$2" != --* ]] || fail "$1 requires a value"
         profile="$2"
+        profile_explicit=true
         shift
         ;;
-      --profile=*) profile="${1#*=}" ;;
+      --profile=*)
+        profile="${1#*=}"
+        profile_explicit=true
+        ;;
       --components | --only)
         (($# >= 2)) && [[ -n "$2" && "$2" != --* ]] || fail "$1 requires a value"
         [[ -z "$components" ]] || fail 'Specify component selection only once'
@@ -214,7 +219,22 @@ portable_normalize_path() {
   printf '%s\n' "$normalized"
 }
 
+local_profile_path() {
+  local config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+  if [[ "$config_home" != /* ]]; then
+    config_home="$PWD/$config_home"
+  fi
+  printf '%s\n' "$(portable_normalize_path "$config_home/dotfiles/bootstrap-profile.json")"
+}
+
 normalize_profile_path() {
+  local local_profile
+  if [[ "$profile_explicit" != true ]]; then
+    local_profile="$(local_profile_path)"
+    if [[ -r "$local_profile" ]]; then
+      profile="$local_profile"
+    fi
+  fi
   if [[ "$profile" != /* ]]; then
     profile="$PWD/$profile"
   fi
@@ -864,17 +884,36 @@ list_vault_items() {
 }
 
 set_vault_profile_refs() {
-  local assignment key ref role temp is_uuid
+  local assignment key ref role temp is_uuid target_profile source_profile target_dir
   [[ -n "${vault_ref_assignments[*]}" ]] || fail 'No Vault references were supplied'
-  temp="$(mktemp "${profile}.tmp.XXXXXXXX")"
+  if [[ "$profile_explicit" == true ]]; then
+    target_profile="$profile"
+    source_profile="$profile"
+  else
+    # Store local Vault refs outside the Git checkout so git-crypt unlock
+    # never fails with "Working directory not clean."
+    target_profile="$(local_profile_path)"
+    if [[ -r "$target_profile" ]]; then
+      source_profile="$target_profile"
+    else
+      source_profile="$DEFAULT_PROFILE"
+    fi
+  fi
+  target_dir="$(dirname "$target_profile")"
+  mkdir -p -- "$target_dir"
+  [[ -r "$source_profile" ]] || fail "Credential profile is missing or unreadable: $source_profile"
+  temp="$(mktemp "${target_profile}.tmp.XXXXXXXX")"
   cleanup_paths+=("$temp")
-  cp -- "$profile" "$temp"
+  cp -- "$source_profile" "$temp"
 
   for assignment in "${vault_ref_assignments[@]}"; do
     [[ "$assignment" == *=* ]] || fail "Invalid --set-vault-ref: use KEY=VALUE, got $assignment"
     key="${assignment%%=*}"
     ref="${assignment#*=}"
     [[ -n "$key" && -n "$ref" ]] || fail 'Vault reference key and value must be non-empty'
+    if [[ "$ref" =~ ^[0-9a-fA-F]{40}$ ]]; then
+      fail "Value for $key looks like a 40-char GPG fingerprint ($ref); pass the Bitwarden item UUID or exact item name from --list-vault-items instead"
+    fi
     is_uuid=false
     if [[ "$ref" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
       is_uuid=true
@@ -917,8 +956,8 @@ set_vault_profile_refs() {
   done
 
   chmod 644 -- "$temp"
-  mv -- "$temp" "$profile"
-  printf '[OK] Updated public Vault item references in %s\n' "$profile"
+  mv -- "$temp" "$target_profile"
+  printf '[OK] Updated public Vault item references in %s\n' "$target_profile"
 }
 
 setup_bitwarden_session() {
@@ -1149,7 +1188,7 @@ setup_gpg() {
   [[ -n "$private_primary" && "$private_primary" == "$public_primary" ]] ||
     fail 'GPG public and private key fields do not identify the same primary key'
   [[ "$private_primary" == "$fingerprint" ]] ||
-    fail 'GPG primary fingerprint mismatch: restored key does not match the profile'
+    fail "GPG primary fingerprint mismatch: restored key ($private_primary) does not match the profile ($fingerprint)"
 
   local gitcrypt_recipient_found=false gitcrypt_key recipient
   for gitcrypt_key in "$REPO_DIR"/.git-crypt/keys/default/*/*.gpg; do
@@ -1295,7 +1334,7 @@ validate_ssh_public_key() {
   actual="$(normalize_ssh_fingerprint "$actual")"
   expected="$(normalize_ssh_fingerprint "$expected")"
   [[ -n "$expected" && "$actual" == "$expected" ]] ||
-    fail 'SSH public key fingerprint mismatch: restored key does not match the profile'
+    fail "SSH public key fingerprint mismatch: restored key ($actual) does not match the profile ($expected)"
 }
 
 create_ssh_askpass() {
@@ -1353,7 +1392,7 @@ verify_trusted_host_key() {
       while IFS= read -r line; do
         [[ -n "$line" && "$line" != '#'* ]] || continue
         printf '%s\n' "$line" >"$credential_temp/host-$item_index-one.pub"
-        actual_fingerprint="$(ssh-keygen -E sha256 -lf "$credential_temp/host-$item_index-one.pub" 2>/dev/null | awk 'NF >= 2 {print $2; exit}')"
+        actual_fingerprint="$(ssh-keygen -E sha256 -lf "$credential_temp/host-$item_index-one.pub" 2>/dev/null | awk 'NF >= 2 {print $2; exit}' || true)"
         [[ -n "$actual_fingerprint" ]] || continue
         for ((index = 0; index < count; index++)); do
           fingerprint="$(jq -r ".ssh.items[$item_index].host_key_fingerprints[$index]" "$profile")"
@@ -1375,9 +1414,9 @@ verify_trusted_host_key() {
   [[ -s "$keyscan_file" ]] || fail "Host-key scan returned no keys: $host"
 
   while IFS= read -r line; do
-    [[ -n "$line" ]] || continue
+    [[ -n "$line" && "$line" != '#'* ]] || continue
     printf '%s\n' "$line" >"$credential_temp/host-$item_index-one.pub"
-    actual_fingerprint="$(ssh-keygen -E sha256 -lf "$credential_temp/host-$item_index-one.pub" 2>/dev/null | awk 'NF >= 2 {print $2; exit}')"
+    actual_fingerprint="$(ssh-keygen -E sha256 -lf "$credential_temp/host-$item_index-one.pub" 2>/dev/null | awk 'NF >= 2 {print $2; exit}' || true)"
     [[ -n "$actual_fingerprint" ]] || continue
     for ((index = 0; index < count; index++)); do
       fingerprint="$(jq -r ".ssh.items[$item_index].host_key_fingerprints[$index]" "$profile")"
@@ -1407,9 +1446,9 @@ verify_trusted_host_key() {
     cat "$known_hosts_file" >"$temp_known_hosts"
   fi
   while IFS= read -r line; do
-    [[ -n "$line" ]] || continue
+    [[ -n "$line" && "$line" != '#'* ]] || continue
     printf '%s\n' "$line" >"$credential_temp/host-$item_index-one.pub"
-    actual_fingerprint="$(ssh-keygen -E sha256 -lf "$credential_temp/host-$item_index-one.pub" 2>/dev/null | awk 'NF >= 2 {print $2; exit}')"
+    actual_fingerprint="$(ssh-keygen -E sha256 -lf "$credential_temp/host-$item_index-one.pub" 2>/dev/null | awk 'NF >= 2 {print $2; exit}' || true)"
     [[ -n "$actual_fingerprint" ]] || continue
     for ((index = 0; index < count; index++)); do
       fingerprint="$(jq -r ".ssh.items[$item_index].host_key_fingerprints[$index]" "$profile")"

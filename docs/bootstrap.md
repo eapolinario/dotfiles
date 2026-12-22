@@ -97,9 +97,13 @@ Fill real references on the target without copying any secret fields:
 `--list-vault-items` synchronizes the CLI vault and prints only item IDs, names,
 and item types. `--set-vault-ref` mutates only public profile metadata and never
 copies item fields: passing a Bitwarden item UUID stores it in `item_id`
-(recommended for public repositories to avoid exposing descriptive item names),
-while passing an exact item name stores it in `item_ref`. Do not put item
-contents, passphrases, or `BW_SESSION` in chat, logs, or the profile.
+(recommended to avoid exposing descriptive item names), while passing an exact
+item name stores it in `item_ref`. Unless `--profile PATH` is passed explicitly,
+`--set-vault-ref` writes to an untracked local override at
+`${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/bootstrap-profile.json` (auto-loaded
+on subsequent runs) so the repository working tree stays clean for
+`git-crypt unlock`. Do not put item contents, passphrases, or `BW_SESSION` in
+chat, logs, or the profile.
 
 GPG entries must be Bitwarden Secure Notes containing `Private key`, `Public
 key`, and `Passphrase` fields (field names are configurable). The private/public
@@ -271,3 +275,12 @@ If a dependency or vault item is blocked, rerun `--doctor`, install/fix only the
 reported row, and resume with the exact command printed for that row. Manual
 Bitwarden or desktop authorization may require the GUI to remain open; no secret
 prompt should be pasted into chat or the terminal command line.
+
+### Troubleshooting IPv4-only networks and VMs (`bw` `FetchError`)
+
+On IPv4-only NAT networks (such as a local libvirt `virbr0` VM) where DNS still
+returns IPv6 (`AAAA`) records for `bitwarden.com`, the standalone `bw` CLI
+binary can fail with `FetchError: ... ETIMEDOUT`. Verify with `curl -4` vs
+`curl -6` against `https://identity.bitwarden.com/`. If IPv4 succeeds while IPv6
+fails, prefer IPv4 in `/etc/gai.conf` (`precedence ::ffff:0:0/96  100`) or
+disable IPv6 on the IPv4-only guest interface before rerunning `./bootstrap.sh`.
