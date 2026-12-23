@@ -3,9 +3,15 @@
   pkgs,
   lib,
   inputs,
+  dotfilesDir ? "dotfiles",
   ...
 }:
 let
+  dotfilesPath =
+    if lib.hasPrefix "/" dotfilesDir then
+      dotfilesDir
+    else
+      "${config.home.homeDirectory}/${dotfilesDir}";
   piShell = pkgs.writeShellScriptBin "pi-shell" (builtins.readFile ./nushell/pi-shell.sh);
 
   # Skills shared across coding agents (Claude Code, GitHub Copilot CLI).
@@ -28,7 +34,7 @@ let
       map (name: {
         name = "${agentDir}/skills/${name}";
         value = {
-          source = config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/dotfiles/common/skills/${name}";
+          source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/common/skills/${name}";
           force = true;
         };
       }) sharedSkills
@@ -99,16 +105,14 @@ in
   ];
 
   home.file.".config/hypr/hyprland.conf".source =
-    config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/dotfiles/nixos/hypr/hyprland.conf";
+    config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/nixos/hypr/hyprland.conf";
 
-  home.file.".config/doom".source =
-    config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/dotfiles/common/doom";
+  home.file.".config/doom".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/common/doom";
 
-  home.file.".config/nvim".source =
-    config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/dotfiles/common/nvim";
+  home.file.".config/nvim".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/common/nvim";
 
   home.file.".authinfo".source =
-    config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/dotfiles/common/authinfo/.authinfo";
+    config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/common/authinfo/.authinfo";
 
   # Claude Code config: enables the caveman plugin/marketplace and points the
   # statusline at the wrapper hook. Symlink individual files so Claude Code can
@@ -122,12 +126,12 @@ in
   # mutate these specific files (they live in the read-only nix store) — any
   # change must be made in dotfiles/common/.
   home.file.".claude/settings.json" = {
-    source = config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/dotfiles/common/claude/.claude/settings.json";
+    source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/common/claude/.claude/settings.json";
     force = true;
   };
 
   home.file.".claude/hooks/caveman-statusline.sh" = {
-    source = config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/dotfiles/common/claude/.claude/hooks/caveman-statusline.sh";
+    source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/common/claude/.claude/hooks/caveman-statusline.sh";
     force = true;
   };
 
@@ -135,17 +139,17 @@ in
   # extension mirrors the plugin state in pi's footer. Symlink individual files
   # so pi can keep auth.json / sessions/ alongside under ~/.pi/agent.
   home.file.".pi/agent/settings.json" = {
-    source = config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/dotfiles/common/pi/.pi/agent/settings.json";
+    source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/common/pi/.pi/agent/settings.json";
     force = true;
   };
 
   home.file.".pi/agent/extensions/caveman-status.ts" = {
-    source = config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/dotfiles/common/pi/.pi/agent/extensions/caveman-status.ts";
+    source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/common/pi/.pi/agent/extensions/caveman-status.ts";
     force = true;
   };
 
   home.file.".pi/agent/prompts/caveman.md" = {
-    source = config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/dotfiles/common/pi/.pi/agent/prompts/caveman.md";
+    source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/common/pi/.pi/agent/prompts/caveman.md";
     force = true;
   };
 
@@ -163,18 +167,18 @@ in
     config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/repos/org-files/source_files";
 
   xdg.configFile."ghostty/config".source =
-    config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/dotfiles/nixos/home/eduardo/ghostty/config";
+    config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/nixos/home/eduardo/ghostty/config";
 
   # Default empty per-host Hyprland override file; hosts like kvm-vm override it.
   xdg.configFile."hypr/host.conf".text = lib.mkDefault "# Per-host Hyprland overrides\n";
 
   # Experimental pi shell integration for Nushell.
   xdg.configFile."nushell/pi-agent.nu".source =
-    config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/dotfiles/nixos/home/eduardo/nushell/pi-agent.nu";
+    config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/nixos/home/eduardo/nushell/pi-agent.nu";
 
   # GitHub Copilot CLI integration for Nushell (forces a POSIX shell).
   xdg.configFile."nushell/copilot.nu".source =
-    config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/dotfiles/nixos/home/eduardo/nushell/copilot.nu";
+    config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/nixos/home/eduardo/nushell/copilot.nu";
 
   programs.waybar = {
     enable = true;
@@ -388,7 +392,7 @@ in
   # `flake` exports NH_FLAKE so bare `nh os switch` works from anywhere.
   programs.nh = {
     enable = true;
-    flake = "${config.home.homeDirectory}/dotfiles/nixos";
+    flake = "${dotfilesPath}/nixos";
   };
 
   programs.zoxide = {

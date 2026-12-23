@@ -48,6 +48,7 @@
       hosts = {
         fusion-vm = {
           system = "aarch64-linux";
+          dotfilesDir = "dotfiles";
           modules = [ ./hosts/fusion-vm ];
           ci = {
             eval = true;
@@ -57,6 +58,7 @@
         };
         kvm-vm = {
           system = "x86_64-linux";
+          dotfilesDir = "repos/dotfiles";
           modules = [ ./hosts/kvm-vm ];
           ci = {
             eval = true;
@@ -77,7 +79,10 @@
             {
               home-manager.useGlobalPkgs = true;
               home-manager.useUserPackages = true;
-              home-manager.extraSpecialArgs = { inherit inputs; };
+              home-manager.extraSpecialArgs = {
+                inherit inputs;
+                dotfilesDir = host.dotfilesDir or "dotfiles";
+              };
               home-manager.users.eduardo = {
                 imports = [
                   inputs.xremap-flake.homeManagerModules.default
