@@ -557,4 +557,17 @@ grep -Fq 'brew install --cask bitwarden' "$TEST_DIR/run.log" || fail 'macOS doct
 fails 'nix shell nixpkgs#gnumake nixpkgs#bitwarden-cli nixpkgs#git-crypt nixpkgs#bitwarden-desktop' \
   env PATH="$TEST_DIR/minimal-bin" bash "$fixture/bootstrap.sh" --doctor --platform nixos --ssh-mode desktop --profile "$TEST_DIR/desktop-profile.json"
 
+# Stock NixOS without jq still completes --dry-run and includes bitwarden-desktop in --doctor.
+mkdir -p "$TEST_DIR/no-jq-bin"
+for cmd in awk bash basename cat dirname od sed ssh ssh-keygen tr uname; do
+  ln -sf "$(command -v "$cmd")" "$TEST_DIR/no-jq-bin/$cmd"
+done
+ln -sf "$TEST_DIR/bin/nix" "$TEST_DIR/no-jq-bin/nix"
+succeeds env PATH="$TEST_DIR/no-jq-bin" bash "$fixture/bootstrap.sh" --dry-run --platform nixos --profile "$fixture/bootstrap/profile.json"
+grep -Fq 'Missing dependency: jq' "$TEST_DIR/run.log" || fail 'dry-run without jq did not warn'
+grep -Fq 'NixOS prepare/check would run' "$TEST_DIR/run.log" || fail 'dry-run without jq did not print NixOS plan'
+fails 'nix shell nixpkgs#git nixpkgs#gnumake nixpkgs#jq nixpkgs#bitwarden-cli nixpkgs#gnupg nixpkgs#git-crypt nixpkgs#bitwarden-desktop' \
+  env PATH="$TEST_DIR/no-jq-bin" bash "$fixture/bootstrap.sh" --doctor --platform nixos --profile "$fixture/bootstrap/profile.json"
+grep -Fq 'Bitwarden desktop SSH agent socket not detected' "$TEST_DIR/run.log" || fail 'doctor without jq treated unavailable as an explicit socket path'
+
 printf 'bootstrap fixtures: PASS\n'

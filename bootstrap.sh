@@ -551,6 +551,9 @@ run_doctor() {
 
   if [[ "$dotfiles_only" != true ]]; then
     doctor_ssh_mode="${ssh_mode:-$(profile_public_value '.ssh.mode // "desktop"')}"
+    if [[ "$doctor_ssh_mode" != desktop && "$doctor_ssh_mode" != local ]]; then
+      doctor_ssh_mode=desktop
+    fi
   fi
 
   case "$platform" in
@@ -719,6 +722,9 @@ run_doctor() {
 
     if [[ "$doctor_ssh_mode" == desktop ]]; then
       doctor_profile_socket="$(profile_public_value '.ssh.socket // ""')"
+      if [[ "$doctor_profile_socket" == unavailable || "$doctor_profile_socket" == invalid ]]; then
+        doctor_profile_socket=''
+      fi
       if doctor_detected_socket="$(detect_desktop_ssh_socket "$doctor_profile_socket")"; then
         printf '[OK] Bitwarden desktop SSH agent socket detected: %s\n' "$doctor_detected_socket"
       else
@@ -2065,7 +2071,14 @@ main() {
   if [[ "$doctor" == true ]]; then
     run_doctor
   elif [[ "$dry_run" == true ]]; then
-    validate_profile_shape
+    if [[ "$dotfiles_only" != true ]]; then
+      if command -v jq >/dev/null 2>&1; then
+        validate_profile_shape
+      else
+        [[ -r "$profile" ]] || fail "Credential profile is missing or unreadable: $profile"
+        warn 'Missing dependency: jq; install minimal prerequisites (see --doctor) to validate profile details.'
+      fi
+    fi
     print_readonly_plan
   else
     if [[ "$dotfiles_only" != true ]]; then

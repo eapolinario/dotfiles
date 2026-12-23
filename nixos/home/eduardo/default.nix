@@ -47,6 +47,7 @@ in
     # Desktop apps
     adwaita-icon-theme
     bitwarden-cli
+    bitwarden-desktop
     chromium
     # emacs is configured via programs.emacs below
     foot
@@ -163,6 +164,9 @@ in
 
   xdg.configFile."ghostty/config".source =
     config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/dotfiles/nixos/home/eduardo/ghostty/config";
+
+  # Default empty per-host Hyprland override file; hosts like kvm-vm override it.
+  xdg.configFile."hypr/host.conf".text = lib.mkDefault "# Per-host Hyprland overrides\n";
 
   # Experimental pi shell integration for Nushell.
   xdg.configFile."nushell/pi-agent.nu".source =
