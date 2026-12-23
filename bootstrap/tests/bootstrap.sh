@@ -570,4 +570,18 @@ fails 'nix shell nixpkgs#git nixpkgs#gnumake nixpkgs#jq nixpkgs#bitwarden-cli ni
   env PATH="$TEST_DIR/no-jq-bin" bash "$fixture/bootstrap.sh" --doctor --platform nixos --profile "$fixture/bootstrap/profile.json"
 grep -Fq 'Bitwarden desktop SSH agent socket not detected' "$TEST_DIR/run.log" || fail 'doctor without jq treated unavailable as an explicit socket path'
 
+# Omarchy dotfiles apply exports DOTFILES_DIR for shells and systemd user sessions idempotently.
+[[ -f "${XDG_CONFIG_HOME}/dotfiles/env.sh" ]] || fail 'Omarchy dotfiles apply missing env.sh for DOTFILES_DIR'
+grep -Fq "export DOTFILES_DIR=\"$fixture\"" "${XDG_CONFIG_HOME}/dotfiles/env.sh" || fail 'env.sh missing expected DOTFILES_DIR'
+[[ -f "${XDG_CONFIG_HOME}/environment.d/50-dotfiles-dir.conf" ]] || fail 'Omarchy dotfiles apply missing environment.d/50-dotfiles-dir.conf'
+grep -Fq "DOTFILES_DIR=$fixture" "${XDG_CONFIG_HOME}/environment.d/50-dotfiles-dir.conf" || fail '50-dotfiles-dir.conf missing expected DOTFILES_DIR'
+succeeds bash "$fixture/bootstrap.sh" --dotfiles-only --platform omarchy --profile "$fixture/bootstrap/profile.json" --components nvim
+[[ "$(grep -Fc '# dotfiles-bootstrap:dotfiles-dir:start' "${XDG_CONFIG_HOME}/dotfiles/env.sh")" == 1 ]] || fail 'rerun duplicated DOTFILES_DIR block'
+
+# --doctor reports matching and mismatched DOTFILES_DIR cleanly.
+succeeds env DOTFILES_DIR="$fixture" bash "$fixture/bootstrap.sh" --doctor --platform nixos --profile "$fixture/bootstrap/profile.json"
+grep -Fq "[OK] DOTFILES_DIR: $fixture" "$TEST_DIR/run.log" || fail 'doctor did not confirm matching DOTFILES_DIR'
+succeeds env DOTFILES_DIR="/tmp/elsewhere" bash "$fixture/bootstrap.sh" --doctor --platform nixos --profile "$fixture/bootstrap/profile.json"
+grep -Fq '[WARNING] DOTFILES_DIR=/tmp/elsewhere differs from this checkout' "$TEST_DIR/run.log" || fail 'doctor did not warn on mismatched DOTFILES_DIR'
+
 printf 'bootstrap fixtures: PASS\n'

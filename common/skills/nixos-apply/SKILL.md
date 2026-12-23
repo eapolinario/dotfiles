@@ -17,15 +17,15 @@ End-to-end "ship my NixOS edits" loop for Eduardo's `dotfiles` repo:
 2. Push to `origin`.
 3. Run `make switch` from `nixos/` to activate the new generation.
 
-Always run from the repo root (`/home/eduardo/dotfiles`) unless the user
-specifies otherwise.
+Always run from the repo root (`${DOTFILES_DIR:-$HOME/repos/dotfiles}`, or
+`~/dotfiles` on legacy hosts) unless the user specifies otherwise.
 
 ---
 
 ## Step 1 — Inspect the change
 
 ```bash
-cd /home/eduardo/dotfiles
+cd "${DOTFILES_DIR:-$HOME/repos/dotfiles}"
 rtk git status
 rtk git diff
 rtk git diff --staged
@@ -44,7 +44,7 @@ rtk git diff --staged
 If any `*.nix` file under `nixos/` is in the diff, run validation first:
 
 ```bash
-cd /home/eduardo/dotfiles/nixos && make fmt && make check
+cd "${DOTFILES_DIR:-$HOME/repos/dotfiles}/nixos" && make fmt && make check
 ```
 
 For pure documentation or non-nix tweaks (e.g. only files under `common/`,
@@ -63,7 +63,7 @@ default). Prefer explicit paths over `git add -A` so untracked files don't
 sneak in.
 
 ```bash
-cd /home/eduardo/dotfiles
+cd "${DOTFILES_DIR:-$HOME/repos/dotfiles}"
 rtk git add <paths>
 ```
 
@@ -97,7 +97,7 @@ and report — do not force-push without an explicit user request.
 ## Step 5 — Apply with `make switch`
 
 ```bash
-cd /home/eduardo/dotfiles/nixos && make switch
+cd "${DOTFILES_DIR:-$HOME/repos/dotfiles}/nixos" && make switch
 ```
 
 The Makefile picks up `HOST` from the flake's `lib.ciMetadata.defaultBuildHost`
@@ -105,7 +105,7 @@ when unset, so a bare `make switch` works on a configured machine. If the
 default host is empty (rare) or the user names a host, pass it explicitly:
 
 ```bash
-cd /home/eduardo/dotfiles/nixos && make switch HOST=<name>
+cd "${DOTFILES_DIR:-$HOME/repos/dotfiles}/nixos" && make switch HOST=<name>
 ```
 
 Available hosts live under `nixos/hosts/`.

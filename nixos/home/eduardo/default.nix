@@ -47,6 +47,7 @@ in
 
   home.sessionVariables = {
     EDITOR = "nvim";
+    DOTFILES_DIR = dotfilesPath;
   };
 
   home.packages = with pkgs; [
@@ -322,6 +323,7 @@ in
       source ~/.config/nushell/copilot.nu
 
       $env.EDITOR = "nvim"
+      $env.DOTFILES_DIR = "${dotfilesPath}"
 
       # Fuzzy, case-insensitive completion matching (files, commands, etc.).
       # Carapace handles external/argument completions and ignores the nushell
