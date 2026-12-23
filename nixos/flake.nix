@@ -55,6 +55,15 @@
             runner = "ubuntu-24.04-arm";
           };
         };
+        kvm-vm = {
+          system = "x86_64-linux";
+          modules = [ ./hosts/kvm-vm ];
+          ci = {
+            eval = true;
+            build = false;
+            runner = "ubuntu-latest";
+          };
+        };
       };
 
       mkHost =
@@ -101,6 +110,7 @@
         };
 
       nixos_configurations = lib.mapAttrs mkHost hosts;
+      ci_build_hosts = lib.filterAttrs (_: host: host.ci.build or false) hosts;
       nixos_checks = lib.foldlAttrs (
         acc: hostname: host:
         acc
@@ -109,14 +119,13 @@
             "nixos-${hostname}-toplevel" = nixos_configurations.${hostname}.config.system.build.toplevel;
           };
         }
-      ) { } hosts;
+      ) { } ci_build_hosts;
 
       host_metadata = lib.mapAttrs (_: host: {
         inherit (host) system ci;
       }) hosts;
 
       ci_eval_hosts = builtins.attrNames (lib.filterAttrs (_: host: host.ci.eval or false) hosts);
-      ci_build_hosts = lib.filterAttrs (_: host: host.ci.build or false) hosts;
       ci_build_host_names = builtins.attrNames ci_build_hosts;
       default_build_host = if ci_build_host_names == [ ] then null else builtins.head ci_build_host_names;
 

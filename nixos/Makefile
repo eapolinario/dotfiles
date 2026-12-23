@@ -30,7 +30,10 @@ switch: _require-host
 	@if command -v nh >/dev/null 2>&1; then \
 		nh os switch $(FLAKE_REF) -H $(HOST); \
 	else \
-		sudo nixos-rebuild switch --flake $(FLAKE_REF)#$(HOST); \
+		sudo nixos-rebuild switch \
+			--option extra-substituters "https://nix-community.cachix.org https://cache.numtide.com" \
+			--option extra-trusted-public-keys "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=" \
+			--flake $(FLAKE_REF)#$(HOST); \
 	fi
 
 ## deploy: full nixos-anywhere install (first-time, wipes disk)
