@@ -41,6 +41,12 @@
 
   hardware.uinput.enable = true;
 
+  # System-level GNOME Keyring + gcr D-Bus prompter + greetd PAM unlock
+  # (home-manager's services.gnome-keyring alone lacks gcr on system D-Bus,
+  # causing "couldn't create system prompt: ServiceUnknown").
+  services.gnome.gnome-keyring.enable = true;
+  security.pam.services.greetd.enableGnomeKeyring = true;
+
   # Display manager
   services.greetd = {
     enable = true;
