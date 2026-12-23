@@ -279,8 +279,13 @@ prompt should be pasted into chat or the terminal command line.
 ### Troubleshooting IPv4-only networks and VMs (`bw` `FetchError`)
 
 On IPv4-only NAT networks (such as a local libvirt `virbr0` VM) where DNS still
-returns IPv6 (`AAAA`) records for `bitwarden.com`, the standalone `bw` CLI
-binary can fail with `FetchError: ... ETIMEDOUT`. Verify with `curl -4` vs
-`curl -6` against `https://identity.bitwarden.com/`. If IPv4 succeeds while IPv6
-fails, prefer IPv4 in `/etc/gai.conf` (`precedence ::ffff:0:0/96  100`) or
-disable IPv6 on the IPv4-only guest interface before rerunning `./bootstrap.sh`.
+returns IPv6 (`AAAA`) records for `bitwarden.com`, `bw` can fail with
+`FetchError: ... ETIMEDOUT`. Verify with `curl -4` vs `curl -6` against
+`https://identity.bitwarden.com/`. If IPv4 succeeds while IPv6 fails:
+
+- On **NixOS** (where `nixpkgs#bitwarden-cli` wraps native Node), set
+  `export NODE_OPTIONS=--dns-result-order=ipv4first` (no `sudo` required).
+- On **Omarchy** (where `bitwarden-cli-bin` is a standalone `pkg` binary that
+  ignores `NODE_OPTIONS`), prefer IPv4 in `/etc/gai.conf`
+  (`precedence ::ffff:0:0/96  100`) or disable IPv6 on the IPv4-only guest
+  interface before rerunning `./bootstrap.sh`.
