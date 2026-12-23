@@ -49,15 +49,8 @@ for _, name in ipairs({ "omarchy", "nixos", "macos", "linux" }) do
     equal(false, lsp[1].opts.servers.marksman.mason)
     equal({}, lsp[2].opts.ensure_installed)
 
-    local orig_nh_flake = vim.env.NH_FLAKE
     local orig_dotfiles_dir = vim.env.DOTFILES_DIR
 
-    vim.env.NH_FLAKE = "/tmp/custom-flake"
-    vim.env.DOTFILES_DIR = "/tmp/custom-dotfiles"
-    local lsp_nh = load_config("lua/plugins/lsp.lua")
-    equal('import (builtins.getFlake "/tmp/custom-flake").inputs.nixpkgs { }', lsp_nh[1].opts.servers.nixd.settings.nixd.nixpkgs.expr)
-
-    vim.env.NH_FLAKE = nil
     vim.env.DOTFILES_DIR = "/tmp/custom-dotfiles/"
     local lsp_dotfiles = load_config("lua/plugins/lsp.lua")
     equal('import (builtins.getFlake "/tmp/custom-dotfiles/nixos").inputs.nixpkgs { }', lsp_dotfiles[1].opts.servers.nixd.settings.nixd.nixpkgs.expr)
@@ -69,7 +62,6 @@ for _, name in ipairs({ "omarchy", "nixos", "macos", "linux" }) do
       lsp_default[1].opts.servers.nixd.settings.nixd.nixpkgs.expr
     )
 
-    vim.env.NH_FLAKE = orig_nh_flake
     vim.env.DOTFILES_DIR = orig_dotfiles_dir
   elseif platform.macos then
     equal(false, lsp[1].opts.servers.gopls.mason)

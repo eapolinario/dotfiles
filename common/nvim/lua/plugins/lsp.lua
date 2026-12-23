@@ -43,12 +43,11 @@ end
 
 -- LSP servers managed by Nix (home.packages), not Mason.
 -- Add a server here when you install its binary via nixpkgs.
--- Prefer NH_FLAKE, then DOTFILES_DIR/nixos, falling back to ~/dotfiles/nixos.
+-- Resolve the NixOS flake from DOTFILES_DIR, falling back to ~/dotfiles.
+local dotfiles_dir = vim.env.DOTFILES_DIR
 local flake
-if vim.env.NH_FLAKE and vim.env.NH_FLAKE ~= "" then
-  flake = vim.fn.expand(vim.env.NH_FLAKE)
-elseif vim.env.DOTFILES_DIR and vim.env.DOTFILES_DIR ~= "" then
-  flake = vim.fn.expand(vim.env.DOTFILES_DIR):gsub("/+$", "") .. "/nixos"
+if dotfiles_dir and dotfiles_dir ~= "" then
+  flake = vim.fn.expand(dotfiles_dir):gsub("/+$", "") .. "/nixos"
 else
   flake = vim.fn.expand("~/dotfiles/nixos")
 end
