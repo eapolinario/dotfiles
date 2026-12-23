@@ -48,6 +48,21 @@ for _, name in ipairs({ "omarchy", "nixos", "macos", "linux" }) do
     equal(false, lsp[1].opts.servers.nixd.mason)
     equal(false, lsp[1].opts.servers.marksman.mason)
     equal({}, lsp[2].opts.ensure_installed)
+
+    local orig_dotfiles_dir = vim.env.DOTFILES_DIR
+
+    vim.env.DOTFILES_DIR = "/tmp/custom-dotfiles/"
+    local lsp_dotfiles = load_config("lua/plugins/lsp.lua")
+    equal('import (builtins.getFlake "/tmp/custom-dotfiles/nixos").inputs.nixpkgs { }', lsp_dotfiles[1].opts.servers.nixd.settings.nixd.nixpkgs.expr)
+
+    vim.env.DOTFILES_DIR = nil
+    local lsp_default = load_config("lua/plugins/lsp.lua")
+    equal(
+      string.format('import (builtins.getFlake "%s").inputs.nixpkgs { }', vim.fn.expand("~/dotfiles/nixos")),
+      lsp_default[1].opts.servers.nixd.settings.nixd.nixpkgs.expr
+    )
+
+    vim.env.DOTFILES_DIR = orig_dotfiles_dir
   elseif platform.macos then
     equal(false, lsp[1].opts.servers.gopls.mason)
     equal(false, lsp[1].opts.servers.nixd.enabled)

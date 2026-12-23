@@ -535,6 +535,17 @@ run_doctor() {
   print_target
 
   printf '\n--- Minimal Bootstrap Prerequisites (%s) ---\n' "$platform"
+  if [[ -n "${DOTFILES_DIR:-}" ]]; then
+    local normalized_dotfiles_dir
+    normalized_dotfiles_dir="$(portable_normalize_path "$DOTFILES_DIR")"
+    if [[ "$normalized_dotfiles_dir" == "$REPO_DIR" ]]; then
+      printf '[OK] DOTFILES_DIR: %s\n' "$normalized_dotfiles_dir"
+    else
+      printf '[WARNING] DOTFILES_DIR=%s differs from this checkout (%s)\n' "$DOTFILES_DIR" "$REPO_DIR"
+    fi
+  else
+    printf '[INFO] DOTFILES_DIR is not set in the current environment (bootstrap configures %s/dotfiles/env.sh; NixOS declares it in home.sessionVariables)\n' "${XDG_CONFIG_HOME:-$HOME/.config}"
+  fi
   for tool in git bash; do
     if command -v "$tool" >/dev/null 2>&1; then
       printf '[OK] %s: %s\n' "$tool" "$(command -v "$tool")"
@@ -827,12 +838,16 @@ print_readonly_plan() {
   else
     case "$platform" in
       omarchy)
+        printf '[PLAN] Export DOTFILES_DIR=%s via %s/dotfiles/env.sh and %s/environment.d/50-dotfiles-dir.conf\n' \
+          "$REPO_DIR" "${XDG_CONFIG_HOME:-$HOME/.config}" "${XDG_CONFIG_HOME:-$HOME/.config}"
         printf '[PLAN] Omarchy installer would receive --dry-run\n'
         args=(--dry-run)
         [[ -z "$components" ]] || args+=(--only "$components")
         bash "$REPO_DIR/omarchy/install.sh" "${args[@]}"
         ;;
       macos)
+        printf '[PLAN] Export DOTFILES_DIR=%s via %s/dotfiles/env.sh\n' \
+          "$REPO_DIR" "${XDG_CONFIG_HOME:-$HOME/.config}"
         printf '[PLAN] macOS installer would receive --dry-run\n'
         args=(--dry-run)
         [[ -z "$components" ]] || args+=(--only "$components")
@@ -2000,6 +2015,114 @@ EOF
   fi
 }
 
+ensure_managed_dotfiles_env_file() {
+  local env_file="$1" dotfiles_dir="$2" marker_start='# dotfiles-bootstrap:dotfiles-dir:start' marker_end='# dotfiles-bootstrap:dotfiles-dir:end'
+  local dir temp quoted_dir
+  dir="$(dirname "$env_file")"
+  mkdir -p -- "$dir"
+  quoted_dir="$(shell_quote "$dotfiles_dir")"
+
+  if [[ -e "$env_file" || -L "$env_file" ]]; then
+    [[ -f "$env_file" && ! -L "$env_file" ]] || fail "Refusing to replace unrelated dotfiles env file: $env_file"
+  fi
+
+  temp="$(mktemp "$dir/.env.sh.XXXXXXXX")"
+  cleanup_paths+=("$temp")
+  if [[ -f "$env_file" ]] && grep -Fq "$marker_start" "$env_file"; then
+    awk -v start="$marker_start" -v end="$marker_end" '
+      $0 == start {skip=1; next}
+      $0 == end {skip=0; next}
+      !skip {print}
+    ' "$env_file" >"$temp"
+  elif [[ -f "$env_file" ]]; then
+    cat "$env_file" >>"$temp"
+  fi
+  printf '%s\nexport DOTFILES_DIR=%s\n%s\n' "$marker_start" "$quoted_dir" "$marker_end" >>"$temp"
+  chmod 644 -- "$temp"
+  if [[ -f "$env_file" ]] && cmp -s -- "$env_file" "$temp"; then
+    rm -f -- "$temp"
+  else
+    mv -- "$temp" "$env_file"
+    chmod 644 -- "$env_file"
+  fi
+}
+
+ensure_managed_dotfiles_systemd_env_file() {
+  local env_file="$1" dotfiles_dir="$2" dir temp
+  dir="$(dirname "$env_file")"
+  mkdir -p -- "$dir"
+
+  if [[ -e "$env_file" || -L "$env_file" ]]; then
+    [[ -f "$env_file" && ! -L "$env_file" ]] || fail "Refusing to replace unrelated systemd environment.d file: $env_file"
+  fi
+
+  temp="$(mktemp "$dir/.50-dotfiles-dir.XXXXXXXX")"
+  cleanup_paths+=("$temp")
+  printf '# Managed by dotfiles bootstrap.sh (dotfiles checkout path)\nDOTFILES_DIR=%s\n' "$dotfiles_dir" >"$temp"
+  chmod 644 -- "$temp"
+  if [[ -f "$env_file" ]] && cmp -s -- "$env_file" "$temp"; then
+    rm -f -- "$temp"
+  else
+    mv -- "$temp" "$env_file"
+    chmod 644 -- "$env_file"
+  fi
+}
+
+ensure_managed_dotfiles_shell_source() {
+  local env_file="$1" shell_name marker_start='# dotfiles-bootstrap:dotfiles-env-source:start' marker_end='# dotfiles-bootstrap:dotfiles-env-source:end'
+  local shell_file temp
+  shell_name="$(basename "${SHELL:-}")"
+  case "$shell_name" in
+    bash) shell_file="$HOME/.bashrc" ;;
+    zsh) shell_file="$HOME/.zshrc" ;;
+    *) return 0 ;;
+  esac
+
+  if [[ -e "$shell_file" || -L "$shell_file" ]]; then
+    [[ -f "$shell_file" && ! -L "$shell_file" ]] || fail "Refusing to replace unrelated shell startup file: $shell_file"
+  else
+    : >"$shell_file"
+    chmod 644 -- "$shell_file"
+  fi
+
+  temp="$(mktemp "$HOME/.dotfiles-env-source.XXXXXXXX")"
+  cleanup_paths+=("$temp")
+  if grep -Fq "$marker_start" "$shell_file"; then
+    awk -v start="$marker_start" -v end="$marker_end" '
+      $0 == start {skip=1; next}
+      $0 == end {skip=0; next}
+      !skip {print}
+    ' "$shell_file" >"$temp"
+  else
+    cat "$shell_file" >"$temp"
+  fi
+  printf '%s\n[ -r %s ] && . %s\n%s\n' "$marker_start" "$(shell_quote "$env_file")" "$(shell_quote "$env_file")" "$marker_end" >>"$temp"
+  chmod 644 -- "$temp"
+  if cmp -s -- "$shell_file" "$temp"; then
+    rm -f -- "$temp"
+  else
+    mv -- "$temp" "$shell_file"
+    chmod 644 -- "$shell_file"
+  fi
+}
+
+setup_dotfiles_dir_env() {
+  local config_home env_file
+  config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+  if [[ "$config_home" != /* ]]; then
+    config_home="$PWD/$config_home"
+  fi
+  config_home="$(portable_normalize_path "$config_home")"
+  env_file="$config_home/dotfiles/env.sh"
+
+  ensure_managed_dotfiles_env_file "$env_file" "$REPO_DIR"
+  ensure_managed_dotfiles_shell_source "$env_file"
+  if [[ "$platform" == omarchy ]]; then
+    ensure_managed_dotfiles_systemd_env_file "$config_home/environment.d/50-dotfiles-dir.conf" "$REPO_DIR"
+  fi
+  printf '[OK] Configured DOTFILES_DIR=%s in %s\n' "$REPO_DIR" "$env_file"
+}
+
 apply_dotfiles() {
   local -a args=()
   case "$platform" in
@@ -2013,6 +2136,7 @@ apply_dotfiles() {
       fi
       [[ -z "$components" ]] || args+=(--only "$components")
       bash "$REPO_DIR/omarchy/install.sh" "${args[@]}"
+      setup_dotfiles_dir_env
       ;;
     macos)
       require_cmd bash
@@ -2024,6 +2148,7 @@ apply_dotfiles() {
       fi
       [[ -z "$components" ]] || args+=(--only "$components")
       bash "$REPO_DIR/macos/install.sh" "${args[@]}"
+      setup_dotfiles_dir_env
       ;;
     nixos)
       if [[ -n "$components" ]]; then
